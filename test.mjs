@@ -27,7 +27,7 @@ test("MCP stdio + optional live Electron demo", async () => {
     await client.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: ["server.ts"],
+        args: [process.env.SERVER_ENTRY || "server.ts"],
         env: {
           MAIN_PORT: process.env.LIVE ? process.env.MAIN_PORT || "9229" : "0",
           RENDERER_PORT: process.env.LIVE
@@ -48,10 +48,13 @@ test("MCP stdio + optional live Electron demo", async () => {
       assert.deepEqual((await call("get_logs")).events, []);
       return;
     }
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 350));
       const { events } = await call("get_logs", { query: "heartbeat" });
-      if (new Set(events.map((e) => e.target)).size === 3 && events.length >= 5)
+      const targets = (source) =>
+        new Set(events.filter((e) => e.source === source).map((e) => e.target));
+      if (targets("main").size === 1 && targets("renderer").size === 2 &&
+          targets("preload").size === 2)
         break;
     }
     for (const [source, query, count] of [
@@ -69,4 +72,19 @@ test("MCP stdio + optional live Electron demo", async () => {
   } finally {
     await client.close();
   }
+});
+
+test("keeps the newest 3,000 events in receipt order", () => {
+  const receive = receiver("node", true);
+  for (let i = 0; i < 3005; i++) {
+    receive({
+      method: "Runtime.consoleAPICalled",
+      params: { type: "warning", args: [{ value: String(i) }] },
+    });
+  }
+  assert.equal(logs.length, 3000);
+  assert.equal(logs[0].message, "5");
+  assert.equal(logs.at(-1).message, "3004");
+  assert.equal(logs.at(-1).level, "warn");
+  assert.equal(logs.at(-1).source, "main");
 });

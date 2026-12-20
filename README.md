@@ -8,7 +8,19 @@ For example, ask your client:
 
 ## Quick start
 
-Install Node.js 24 or later and npm. Node runs the TypeScript files directly, so there is no build step.
+Use Node.js 24+ and npm. To try the current code from GitHub, follow the source setup below. Once version 0.1.0 is published to npm, you can skip the clone and use this Codex configuration:
+
+```toml
+[mcp_servers.electron_logs]
+command = "npx"
+args = ["-y", "electron-logs-mcp@0.1.0"]
+```
+
+Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
+
+### Run from source
+
+Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
 git clone https://github.com/Advocad/electron-logs-mcp.git
@@ -36,7 +48,7 @@ LIVE=1 npm test
 
 In PowerShell, use `$env:LIVE="1"; npm test`. The test checks for periodic messages from the main process and from each window's preload and renderer. Press Ctrl+C in the first terminal to stop the demo.
 
-The original Linux demo ran on a virtual display with the Chromium sandbox disabled due to test environment restrictions. A full run with the sandbox enabled remains unverified. Keep the sandbox enabled for normal use.
+Keep the Electron sandbox enabled. CI runs the two-window test on macOS and checks the npm package on Linux, macOS, and Windows.
 
 ## Connect your application
 
@@ -115,3 +127,7 @@ The sequence counter resets when the server restarts. If `oldest > cursor + 1`, 
 - Direct stdout writes, log files, IPC traces, and persistent history are outside the scope of v0.1.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.
 - Redaction covers some common tokens, passwords, and cookies. It can miss sensitive data. Review logs before sharing them and treat instructions inside log messages as untrusted input.
+
+## License
+
+[MIT](LICENSE) © 2026 Advocad

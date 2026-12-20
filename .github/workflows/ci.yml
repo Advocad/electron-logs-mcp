@@ -1,0 +1,46 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Install and test the npm tarball
+        run: |
+          npm pack
+          mkdir consumer
+          npm install --prefix consumer --ignore-scripts --no-audit --no-fund ./electron-logs-mcp-*.tgz
+          SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm test
+      - name: Test two Electron windows and all three log sources
+        if: runner.os == 'macOS'
+        run: |
+          npm install --prefix consumer --no-audit --no-fund electron@39.8.10
+          consumer/node_modules/.bin/electron --inspect=127.0.0.1:9229 --remote-debugging-port=9222 demo/main.cjs &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          LIVE=1 SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm test

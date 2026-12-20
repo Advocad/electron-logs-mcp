@@ -1,14 +1,15 @@
 {
   "name": "electron-logs-mcp",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "start": "node server.ts",
+    "check": "tsc --noEmit",
+    "build": "tsc",
     "test": "node --test test.mjs",
-    "check": "tsc --types node --noEmit --target es2023 --module nodenext --strict --skipLibCheck --allowImportingTsExtensions server.ts"
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -17,5 +18,30 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "typescript": "^7.1.2"
+  },
+  "version": "0.1.0",
+  "description": "Read Electron main, preload, and renderer logs over MCP using local debugger connections.",
+  "license": "MIT",
+  "author": "Advocad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Advocad/electron-logs-mcp.git"
+  },
+  "keywords": [
+    "electron",
+    "mcp",
+    "logging",
+    "debugging",
+    "devtools"
+  ],
+  "bin": {
+    "electron-logs-mcp": "dist/server.js"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/collector.js"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }
