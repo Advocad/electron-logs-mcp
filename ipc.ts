@@ -300,3 +300,10 @@ export function registerIpcTools(server: McpServer) {
     },
   );
 }
+
+export function nearbyIpc(time: number) {
+  return Array.from(traces.values())
+    .filter((t) => t.events.some((e) => Math.abs(e.time - time) <= 2000))
+    .slice(-10)
+    .map(({ traceId, channel }) => ({ traceId, channel }));
+}

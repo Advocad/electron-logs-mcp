@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Add opt-in main-process diagnostics through `electron-logs-mcp/performance`.
+- Expose eight read-only MCP tools for CPU, memory, lifecycle changes, event loop delays, window responsiveness and incidents.
+- Compare memory minima per process lifetime and correlate incidents with nearby log and IPC references.
+- Add a bounded load simulation to the two-window demo. Keep the existing nine tools and Node.js 22.24.0 minimum.
+
 ## 0.2.0
 
 - Trace `ipcMain.handle`, `handleOnce` and `on` with one installer and optional channel filters.

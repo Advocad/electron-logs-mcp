@@ -1,3 +1,4 @@
+import { consumePerformance } from "./metrics.ts";
 import { consumeIpc } from "./ipc.ts";
 import { inspect } from "node:util";
 
@@ -77,7 +78,8 @@ export function receiver(target: string, main: boolean) {
       p.type === "debug" &&
       p.args?.length === 1 &&
       typeof p.args[0].value === "string" &&
-      consumeIpc(p.args[0].value, target, main)
+      (consumePerformance(p.args[0].value, main) ||
+        consumeIpc(p.args[0].value, target, main))
     )
       return;
     logs.push({

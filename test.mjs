@@ -5,6 +5,16 @@ import { receiver, logs, clean } from "./collector.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+const diagnostics = [
+  "get_processes",
+  "get_performance",
+  "get_performance_history",
+  "get_memory_stats",
+  "get_memory_growth",
+  "get_event_loop_stats",
+  "get_unresponsive_windows",
+  "get_performance_incidents",
+];
 test("context lifecycle and redaction", () => {
   const receive = receiver("test", false);
   const emit = (method, params = {}) =>
@@ -54,9 +64,12 @@ test("MCP stdio + optional live Electron demo", async () => {
         "get_failed_ipc",
         "get_trace",
         "get_ipc_stats",
+        ...diagnostics,
       ].sort(),
     );
     if (!process.env.LIVE) {
+      for (const tool of diagnostics)
+        assert.equal((await call(tool)).status, "no_data");
       assert.deepEqual((await call("get_logs")).events, []);
       return;
     }
@@ -164,6 +177,13 @@ test("MCP stdio + optional live Electron demo", async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.equal((await call("get_trace", { traceId })).status, "ok");
+    for (const tool of diagnostics)
+      assert.equal((await call(tool)).status, "ok", tool);
+    const snapshot = await call("get_performance");
+    assert(snapshot.processes.some((p) => p.pid === snapshot.main.pid));
+    assert(snapshot.main.heapUsedMB > 0);
+    assert(snapshot.loop.maxMs > 0);
+    assert(snapshot.samples >= 2);
     console.log(await call("get_status"));
   } finally {
     await client.close();
