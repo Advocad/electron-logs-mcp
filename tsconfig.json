@@ -7,6 +7,7 @@
     "skipLibCheck": true,
     "rewriteRelativeImportExtensions": true,
     "noEmitOnError": true,
+    "declaration": true,
     "outDir": "dist"
   },
   "include": ["server.ts", "collector.ts"]

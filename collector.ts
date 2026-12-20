@@ -1,3 +1,4 @@
+import { consumeIpc } from "./ipc.ts";
 import { inspect } from "node:util";
 
 export function clean(s: string) {
@@ -71,6 +72,14 @@ export function receiver(target: string, main: boolean) {
               : (a.description ?? a.unserializableValue ?? inspect(a.value)),
           )
           .join(" ");
+    if (
+      !e &&
+      p.type === "debug" &&
+      p.args?.length === 1 &&
+      typeof p.args[0].value === "string" &&
+      consumeIpc(p.args[0].value, target, main)
+    )
+      return;
     logs.push({
       seq: ++seq,
       time: Math.floor(p.timestamp ?? Date.now()),

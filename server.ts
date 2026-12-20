@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { registerIpcTools } from "./ipc.ts";
 import { z } from "zod";
 import { logs, status, watch, sources } from "./collector.ts";
 
-const server = new McpServer({ name: "electron-logs", version: "0.1.1" });
+const server = new McpServer({ name: "electron-logs", version: "0.2.0-dev.0" });
 const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
 });
@@ -54,6 +55,7 @@ server.registerTool(
     });
   },
 );
+registerIpcTools(server);
 process.stdin.on("end", () => process.exit(0));
 await server.connect(new StdioServerTransport());
 void watch();

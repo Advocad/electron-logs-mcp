@@ -8,8 +8,9 @@
     "start": "node server.ts",
     "check": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test test.mjs",
-    "prepack": "npm run build"
+    "test": "node --test test.mjs ipc.test.mjs",
+    "prepack": "npm run build",
+    "demo:build": "esbuild demo/main.cjs demo/preload.cjs --bundle --platform=node --external:electron --outdir=demo/build --out-extension:.js=.cjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -17,9 +18,10 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
-  "version": "0.1.1",
+  "version": "0.2.0-dev.0",
   "description": "Read Electron main, preload, and renderer logs over MCP using local debugger connections.",
   "license": "MIT",
   "author": "Advocad",
@@ -39,9 +41,19 @@
   },
   "files": [
     "dist/server.js",
-    "dist/collector.js"
+    "dist/collector.js",
+    "dist/tracing.js",
+    "dist/tracing.d.ts",
+    "dist/ipc.js"
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "exports": {
+    "./tracing": {
+      "types": "./dist/tracing.d.ts",
+      "default": "./dist/tracing.js"
+    },
+    "./package.json": "./package.json"
   }
 }

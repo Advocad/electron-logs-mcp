@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ipc-tracing]
   pull_request:
   workflow_dispatch:
 
@@ -41,7 +41,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           npm install --prefix consumer --no-audit --no-fund electron@39.8.10
-          consumer/node_modules/.bin/electron --inspect=127.0.0.1:9229 --remote-debugging-port=9222 demo/main.cjs &
+          npm run demo:build
+          consumer/node_modules/.bin/electron --inspect=127.0.0.1:9229 --remote-debugging-port=9222 demo/build/main.cjs &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           LIVE=1 SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm test

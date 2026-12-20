@@ -44,7 +44,16 @@ test("MCP stdio + optional live Electron demo", async () => {
       );
     assert.deepEqual(
       (await client.listTools()).tools.map((t) => t.name).sort(),
-      ["get_logs", "get_status"],
+      [
+        "get_logs",
+        "get_status",
+        "get_ipc_history",
+        "get_ipc_channels",
+        "get_slow_ipc",
+        "get_failed_ipc",
+        "get_trace",
+        "get_ipc_stats",
+      ].sort(),
     );
     if (!process.env.LIVE) {
       assert.deepEqual((await call("get_logs")).events, []);
@@ -55,8 +64,11 @@ test("MCP stdio + optional live Electron demo", async () => {
       const { events } = await call("get_logs", { query: "heartbeat" });
       const targets = (source) =>
         new Set(events.filter((e) => e.source === source).map((e) => e.target));
-      if (targets("main").size === 1 && targets("renderer").size === 2 &&
-          targets("preload").size === 2)
+      if (
+        targets("main").size === 1 &&
+        targets("renderer").size === 2 &&
+        targets("preload").size === 2
+      )
         break;
     }
     for (const [source, query, count] of [
@@ -70,6 +82,29 @@ test("MCP stdio + optional live Electron demo", async () => {
     }
     const { cursor } = await call("get_logs", { after: 0, limit: 1 });
     assert((await call("get_logs", { after: cursor })).events[0].seq > cursor);
+    let slow, failed;
+    for (let i = 0; i < 30; i++) {
+      slow = await call("get_slow_ipc", { channel: "demo:ping", minMs: 100 });
+      failed = await call("get_failed_ipc", { channel: "demo:fail" });
+      if (
+        new Set(
+          slow.traces
+            .filter((t) => t.handlerMs && t.roundTripMs)
+            .map((t) => t.senderId),
+        ).size === 2 &&
+        failed.total
+      )
+        break;
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    const complete = slow.traces.filter((t) => t.handlerMs && t.roundTripMs);
+    assert.equal(new Set(complete.map((t) => t.senderId)).size, 2);
+    assert(failed.total > 0);
+    const trace = await call("get_trace", { traceId: complete.at(-1).traceId });
+    assert.deepEqual(
+      trace.events.map((e) => e.phase),
+      ["start", "start", "ok", "ok"],
+    );
     console.log(await call("get_status"));
   } finally {
     await client.close();
