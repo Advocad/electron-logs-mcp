@@ -105,6 +105,23 @@ test("MCP stdio + optional live Electron demo", async () => {
       trace.events.map((e) => e.phase),
       ["start", "start", "ok", "ok"],
     );
+    const automatic = await call("get_ipc_history", { channel: "demo:auto" });
+    assert(
+      automatic.traces.some(
+        (r) =>
+          r.status === "ok" &&
+          r.measuredAt === "handler" &&
+          r.roundTripMs === undefined,
+      ),
+    );
+    const autoTrace = await call("get_trace", {
+      traceId: automatic.traces.find((r) => r.status === "ok").traceId,
+    });
+    assert.deepEqual(
+      autoTrace.events.map((e) => e.phase),
+      ["start", "ok"],
+    );
+    assert(failed.traces.every((r) => r.measuredAt === "handler"));
     console.log(await call("get_status"));
   } finally {
     await client.close();

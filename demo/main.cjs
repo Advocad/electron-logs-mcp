@@ -1,6 +1,8 @@
 const { join } = require("node:path");
-const { tracePairedHandler } = require("../tracing.ts");
+const { installIpcTracing, tracePairedHandler } = require("../tracing.ts");
 const { app, BrowserWindow, ipcMain } = require("electron");
+installIpcTracing(ipcMain);
+ipcMain.handle("demo:auto", (_event, left, right) => left + right);
 ipcMain.handle(
   "demo:ping",
   tracePairedHandler("demo:ping", async () => {
@@ -8,12 +10,9 @@ ipcMain.handle(
     return "pong";
   }),
 );
-ipcMain.handle(
-  "demo:fail",
-  tracePairedHandler("demo:fail", () => {
-    throw new Error("Intentional demo failure");
-  }),
-);
+ipcMain.handle("demo:fail", () => {
+  throw new Error("Intentional demo failure");
+});
 app.whenReady().then(() => {
   for (let i = 0; i < 2; i++) {
     const w = new BrowserWindow({

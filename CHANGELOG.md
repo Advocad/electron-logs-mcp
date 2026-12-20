@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.2.0
 
+- Automatically trace new ipcMain.handle and ipcMain.handleOnce registrations with optional channel filters and reversible installation.
 - Add optional main-handler and paired invoke tracing with six read-only MCP tools.
 - Separate IPC telemetry from ordinary logs and track handler and round-trip durations independently.
 - Exercise slow and failed calls in the sandboxed two-window demo.

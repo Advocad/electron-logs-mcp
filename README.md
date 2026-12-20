@@ -133,7 +133,7 @@ The sequence counter resets when the server restarts. If `oldest > cursor + 1`, 
 
 ## IPC tracing (0.2.0 development preview)
 
-The published 0.1.1 package only collects logs. To try IPC tracing, run the MCP server from this branch and install its local archive in your Electron app. In the server checkout, run `npm ci` and `npm pack`. In your app, run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0-dev.0.tgz`. Use the wrappers only in development.
+The published 0.1.1 package only collects logs. To try IPC tracing, run the MCP server from this branch and install its local archive in your Electron app. In the server checkout, run `npm ci` and `npm pack`. In your app, run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0-dev.1.tgz`. Use the wrappers only in development.
 
 To run the preview directly from the installed archive, point your MCP client at the installed JavaScript file:
 
@@ -142,6 +142,35 @@ To run the preview directly from the installed archive, point your MCP client at
 command = "node"
 args = ["/absolute/path/to/your-app/node_modules/electron-logs-mcp/dist/server.js"]
 ```
+
+### Trace handlers automatically
+
+In your main process, install tracing **before** registering your IPC handlers. If you already import Electron's `ipcMain`, the only additions are:
+
+```js
+import { installIpcTracing } from "electron-logs-mcp/tracing";
+const stopTracing = installIpcTracing(ipcMain);
+```
+
+Your existing `ipcMain.handle` and `ipcMain.handleOnce` registrations stay unchanged. No preload changes are required. The installer temporarily replaces the public registration methods on that instance. It cannot reach handlers registered earlier or calls through previously saved method references. ESM evaluates static imports first. If another module registers handlers on import, load it with `await import("./handlers.js")` after installation.
+
+For a development-only setup with a channel filter, use this **instead**:
+
+```js
+import { app, ipcMain } from "electron";
+
+if (!app.isPackaged) {
+  const { installIpcTracing } = await import("electron-logs-mcp/tracing");
+  const stop = installIpcTracing(ipcMain, { exclude: ["auth:refresh"] });
+  app.once("before-quit", stop);
+}
+await import("./handlers.js");
+```
+
+- `include` and `exclude` accept exact channel names. Exclusions take precedence. Explicit manual wrappers keep their own behavior and are never wrapped again.
+- Calling the installer again while active returns the same stop function and preserves the original options. Call `stopTracing()` to restore the methods and stop recording new calls, including those on already wrapped handlers. In-flight traces still finish. Reinstalling only affects future registrations.
+- The automatic mode measures handler time, success or failure, and sender ID. It does not change the IPC arguments, trace one-way messages or measure round-trip time. For a full round trip, use the paired helpers below.
+- In the two-window demo, query `get_ipc_history` with `{"channel":"demo:auto"}` or `get_failed_ipc` with `{"channel":"demo:fail"}`. Both channels use ordinary handlers.
 
 ### Measure a main handler
 

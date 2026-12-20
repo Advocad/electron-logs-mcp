@@ -21,7 +21,7 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
-  "version": "0.2.0-dev.0",
+  "version": "0.2.0-dev.1",
   "description": "Read Electron main, preload, and renderer logs over MCP using local debugger connections.",
   "license": "MIT",
   "author": "Advocad",

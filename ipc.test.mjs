@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { registerIpcTools, consumeIpc } from "./ipc.ts";
 import { logs, receiver } from "./collector.ts";
 import {
+  installIpcTracing,
   marker,
   traceHandler,
   traceInvoke,
@@ -207,4 +208,139 @@ test("a completed handler does not finish a pending round trip", async (t) => {
   assert.equal(trace.handlerMs, 120);
   assert.equal(trace.durationMs, undefined);
   assert.equal((await call("get_slow_ipc", { channel: "pending" })).total, 0);
+});
+
+class FakeMain {
+  listeners = new Map();
+  handle(channel, fn) {
+    if (this.listeners.has(channel)) throw Error("duplicate");
+    this.listeners.set(channel, fn);
+  }
+  handleOnce(channel, fn) {
+    this.handle(channel, (...args) => {
+      this.removeHandler(channel);
+      return fn(...args);
+    });
+  }
+  removeHandler(channel) {
+    this.listeners.delete(channel);
+  }
+  invoke(channel, ...args) {
+    return this.listeners.get(channel).call(this, event, ...args);
+  }
+}
+
+test("automatic tracing preserves arguments, identity, result, failures and registration rules", async (t) => {
+  const main = new FakeMain();
+  const frames = capture(t);
+  const call = await setup(t);
+  main.handle("early", () => 0);
+  const stop = installIpcTracing(main);
+  assert.equal(installIpcTracing(main), stop);
+  assert.equal(main.invoke("early"), 0);
+  assert.equal(frames.length, 0);
+  const payload = { token: "private" };
+  main.handle("auto:test", function (evt, arg, n) {
+    assert.equal(this, main);
+    assert.equal(evt, event);
+    assert.equal(arg, payload);
+    assert.equal(n, 4);
+    return arg;
+  });
+  assert.throws(() => main.handle("auto:test", () => 1), /duplicate/);
+  assert.equal(main.invoke("auto:test", payload, 4), payload);
+  main.removeHandler("auto:test");
+  const err = Error("private");
+  main.handle("auto:test", async () => {
+    throw err;
+  });
+  await assert.rejects(main.invoke("auto:test"), (e) => e === err);
+  assert.equal(frames.length, 4);
+  assert(!frames.join("").includes("private"));
+  replay(frames);
+  const stats = (await call("get_ipc_stats", { channel: "auto:test" }))
+    .channels[0];
+  assert.equal(stats.calls, 2);
+  assert.equal(stats.failed, 1);
+  stop();
+  stop();
+  assert.equal(main.handle, FakeMain.prototype.handle);
+  assert.equal(main.handleOnce, FakeMain.prototype.handleOnce);
+  await assert.rejects(main.invoke("auto:test"), (e) => e === err);
+  main.handle("later", () => 5);
+  assert.equal(main.invoke("later"), 5);
+  assert.equal(frames.length, 4);
+});
+test("handleOnce delegates without duplicate records and filters respect exclusions", async (t) => {
+  const main = new FakeMain();
+  const frames = capture(t);
+  installIpcTracing(main, { include: ["once", "skip"], exclude: ["skip"] });
+  main.handleOnce("once", () => 1);
+  assert.equal(await main.invoke("once"), 1);
+  assert(!main.listeners.has("once"));
+  main.handleOnce("skip", () => 2);
+  main.handle("other", () => 3);
+  assert.equal(main.invoke("skip"), 2);
+  assert.equal(main.invoke("other"), 3);
+  assert.equal(frames.length, 2);
+});
+test("manual paired and main wrappers are never double traced", async (t) => {
+  const main = new FakeMain();
+  const frames = capture(t);
+  installIpcTracing(main);
+  main.handle(
+    "manual",
+    traceHandler("manual", () => 1),
+  );
+  main.handle(
+    "pair",
+    tracePairedHandler("pair", (_evt, x) => x),
+  );
+  assert.equal(await main.invoke("manual"), 1);
+  assert.equal(await traceInvoke(main, "pair", 7), 7);
+  assert.equal(frames.length, 6);
+  assert.equal(
+    new Set(frames.map((f) => JSON.parse(f.slice(marker.length)).traceId)).size,
+    2,
+  );
+});
+test("installation rolls back on failure and teardown respects other patches", (t) => {
+  const main = new FakeMain();
+  Object.defineProperty(main, "handleOnce", {
+    value: main.handleOnce,
+    configurable: false,
+    writable: false,
+  });
+  assert.throws(() => installIpcTracing(main));
+  assert(!Object.hasOwn(main, "handle"));
+  const fresh = new FakeMain();
+  const stop = installIpcTracing(fresh);
+  const later = () => {};
+  fresh.handle = later;
+  stop();
+  assert.equal(fresh.handle, later);
+});
+
+test("automatic tracing rethrows synchronous errors and finishes in-flight calls after stop", async (t) => {
+  const main = new FakeMain();
+  const frames = capture(t);
+  const stop = installIpcTracing(main);
+  const error = new Error("original");
+  main.handle("throw", () => {
+    throw error;
+  });
+  assert.throws(
+    () => main.invoke("throw"),
+    (e) => e === error,
+  );
+  const { promise, resolve } = Promise.withResolvers();
+  main.handle("inflight", () => promise);
+  const pending = main.invoke("inflight");
+  stop();
+  resolve(9);
+  assert.equal(await pending, 9);
+  assert.deepEqual(
+    frames.map((f) => JSON.parse(f.slice(marker.length)).phase),
+    ["start", "error", "start", "ok"],
+  );
 });

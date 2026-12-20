@@ -1,13 +1,9 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { marker, tracePattern } from "./tracing.ts";
+import { channelPattern, marker, tracePattern } from "./tracing.ts";
 
 const id = z.string().regex(tracePattern);
-const channel = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z0-9_.:/-]+$/);
+const channel = z.string().min(1).max(128).regex(channelPattern);
 const schema = z
   .object({
     channel,
