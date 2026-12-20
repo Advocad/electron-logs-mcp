@@ -1,0 +1,159 @@
+import { inspect } from "node:util";
+
+export function clean(s: string) {
+  return s
+    .replace(
+      /((?:authorization|cookie|set-cookie)["']?\s*[:=]\s*).*/gi,
+      "$1[redacted]",
+    )
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(
+      /((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*["']?)[^"'\s&,}]+/gi,
+      "$1[redacted]",
+    )
+    .slice(0, 2000);
+}
+export const sources = ["main", "preload", "renderer", "unknown"] as const;
+type Source = (typeof sources)[number];
+type Entry = {
+  seq: number;
+  time: number;
+  target: string;
+  source: Source;
+  level: string;
+  message: string;
+  location: string;
+  contextId?: number;
+};
+export const logs: Entry[] = [];
+let seq = 0;
+const preload = process.env.PRELOAD_FILE || "preload.js";
+export function receiver(target: string, main: boolean) {
+  const contexts = new Map<number, Source>();
+  return ({ method, params: p }: any) => {
+    if (!p) return;
+    if (method === "Runtime.executionContextsCleared") contexts.clear();
+    if (method === "Runtime.executionContextDestroyed")
+      contexts.delete(p.executionContextId);
+    if (method === "Runtime.executionContextCreated") {
+      const c = p.context;
+      contexts.set(
+        c.id,
+        c.name === "Electron Isolated Context"
+          ? "preload"
+          : c.auxData?.isDefault
+            ? "renderer"
+            : "unknown",
+      );
+    }
+    if (
+      !["Runtime.consoleAPICalled", "Runtime.exceptionThrown"].includes(method)
+    )
+      return;
+    const e = p.exceptionDetails;
+    const id = e?.executionContextId ?? p.executionContextId;
+    const frame = (e ?? p).stackTrace?.callFrames?.[0];
+    const path = String(frame?.url || e?.url || "")
+      .split(/[?#]/)[0]
+      .replaceAll("\\", "/");
+    const source = main
+      ? "main"
+      : path.split("/").at(-1) === preload
+        ? "preload"
+        : (contexts.get(id) ?? "unknown");
+    const message = e
+      ? (e.exception?.description ?? e.text)
+      : (p.args ?? [])
+          .slice(0, 20)
+          .map((a: any) =>
+            typeof a.value === "string"
+              ? a.value
+              : (a.description ?? a.unserializableValue ?? inspect(a.value)),
+          )
+          .join(" ");
+    logs.push({
+      seq: ++seq,
+      time: Math.floor(p.timestamp ?? Date.now()),
+      target,
+      source,
+      contextId: id,
+      level: e ? "error" : p.type === "warning" ? "warn" : p.type,
+      message: clean(String(message)),
+      location: path
+        ? clean(path + ":" + ((frame?.lineNumber ?? e?.lineNumber ?? 0) + 1))
+        : "",
+    });
+    if (logs.length > 3000) logs.shift();
+  };
+}
+
+const connections = new Map<string, WebSocket>();
+const health: Record<string, string> = {};
+export function status() {
+  return {
+    health,
+    targets: [...connections].map(([id, s]) => ({
+      id,
+      open: s.readyState === 1,
+    })),
+    oldest: logs[0]?.seq,
+    latest: seq,
+  };
+}
+async function discover(main: boolean) {
+  const kind = main ? "main" : "page";
+  const port = Number(
+    main ? process.env.MAIN_PORT || 9229 : process.env.RENDERER_PORT || 9222,
+  );
+  try {
+    const base = "127.0.0.1:" + port;
+    const r = await fetch("http://" + base + "/json/list", {
+      signal: AbortSignal.timeout(1200),
+      redirect: "error",
+    });
+    if (!r.ok) throw Error();
+    const targets: any[] = await r.json();
+    health[kind] = "no matching targets";
+    for (const t of targets) {
+      if (
+        t.type !== (main ? "node" : "page") ||
+        t.url?.startsWith("devtools://")
+      )
+        continue;
+      const url = new URL(t.webSocketDebuggerUrl);
+      if (url.protocol !== "ws:" || url.host !== base) continue;
+      const key = kind + "/" + t.id;
+      health[kind] = "discovered";
+      if (connections.has(key)) continue;
+      const ws = new WebSocket(url);
+      connections.set(key, ws);
+      const receive = receiver(key, main);
+      const timer = setTimeout(() => ws.close(), 4000);
+      ws.onopen = () =>
+        ws.send(JSON.stringify({ id: 1, method: "Runtime.enable" }));
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(String(event.data));
+          if (data.id === 1) {
+            clearTimeout(timer);
+            if (data.error) ws.close();
+          }
+          receive(data);
+        } catch {
+          /* ignore malformed messages */
+        }
+      };
+      ws.onerror = () => ws.close();
+      ws.onclose = () => {
+        clearTimeout(timer);
+        connections.delete(key);
+      };
+    }
+  } catch {
+    health[kind] = "unavailable";
+  }
+}
+export async function watch() {
+  await Promise.all([discover(true), discover(false)]);
+  setTimeout(watch, 1500).unref();
+}
