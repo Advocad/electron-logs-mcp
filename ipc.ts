@@ -199,7 +199,7 @@ export function registerIpcTools(server: McpServer) {
     "get_slow_ipc",
     {
       description:
-        "Completed calls taking at least minMs. Uses round trip if available, otherwise handler duration.",
+        "Completed observations taking at least minMs. Paired calls use round-trip time. Sends measure local dispatch or one listener.",
       inputSchema: { ...filters, minMs: z.number().nonnegative().default(100) },
       annotations: read,
     },
@@ -276,7 +276,7 @@ export function registerIpcTools(server: McpServer) {
     "get_ipc_stats",
     {
       description:
-        "Per-channel counts and separate handler and round-trip timing distributions over retained calls.",
+        "Per-channel observation counts and handler, round-trip and send timings. Filter by side to avoid counting both automatic observations.",
       inputSchema: filters,
       annotations: read,
     },

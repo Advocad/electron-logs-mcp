@@ -6,7 +6,7 @@ For example, ask your client:
 
 > Show preload warnings grouped by window. Check for main-process errors around the same time and include the source locations.
 
-This branch previews [IPC tracing](#ipc-tracing-020-development-preview). Use the source setup for the preview. The npm command below launches the stable logs-only release.
+For opt-in [IPC tracing](#ipc-tracing), add the tracing SDK to your development build. Inspect slow handlers, failed requests, one-way notifications and calls that are still waiting for a response.
 
 ## Quick start
 
@@ -15,7 +15,7 @@ Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.j
 Check your version with `node --version`. To start the server over stdio, run:
 
 ```sh
-npx -y electron-logs-mcp@0.1.1
+npx -y electron-logs-mcp@0.2.0
 ```
 
 The server waits for an MCP client on stdin. To have Codex start it automatically, add this configuration:
@@ -23,7 +23,7 @@ The server waits for an MCP client on stdin. To have Codex start it automaticall
 ```toml
 [mcp_servers.electron_logs]
 command = "npx"
-args = ["-y", "electron-logs-mcp@0.1.1"]
+args = ["-y", "electron-logs-mcp@0.2.0"]
 ```
 
 Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
@@ -33,7 +33,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch feature/ipc-tracing https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.2.0 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -131,11 +131,11 @@ By default, the tool returns the latest matches in receipt order. To read from t
 
 The sequence counter resets when the server restarts. If `oldest > cursor + 1`, some events have already left the buffer.
 
-## IPC tracing (0.2.0 development preview)
+## IPC tracing
 
-The published 0.1.1 package only collects logs. To try IPC tracing, run the MCP server from this branch and install its local archive in your Electron app. In the server checkout, run `npm ci` and `npm pack`. In your app, run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0-dev.1.tgz`. Use the wrappers only in development.
+Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.2.0`. Keep tracing in development builds only.
 
-To run the preview directly from the installed archive, point your MCP client at the installed JavaScript file:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]
@@ -152,7 +152,7 @@ import { installIpcTracing } from "electron-logs-mcp/tracing";
 const stopTracing = installIpcTracing(ipcMain);
 ```
 
-Your existing `ipcMain.handle` and `ipcMain.handleOnce` registrations stay unchanged. No preload changes are required. The installer temporarily replaces the public registration methods on that instance. It cannot reach handlers registered earlier or calls through previously saved method references. ESM evaluates static imports first. If another module registers handlers on import, load it with `await import("./handlers.js")` after installation.
+Your existing `ipcMain.handle`, `ipcMain.handleOnce` and `ipcMain.on` registrations stay unchanged. No preload changes are required. The installer temporarily replaces the public registration methods on that instance. It cannot reach handlers registered earlier or calls through previously saved method references. ESM evaluates static imports first. If another module registers handlers on import, load it with `await import("./handlers.js")` after installation.
 
 For a development-only setup with a channel filter, use this **instead**:
 
@@ -169,8 +169,40 @@ await import("./handlers.js");
 
 - `include` and `exclude` accept exact channel names. Exclusions take precedence. Explicit manual wrappers keep their own behavior and are never wrapped again.
 - Calling the installer again while active returns the same stop function and preserves the original options. Call `stopTracing()` to restore the methods and stop recording new calls, including those on already wrapped handlers. In-flight traces still finish. Reinstalling only affects future registrations.
-- The automatic mode measures handler time, success or failure, and sender ID. It does not change the IPC arguments, trace one-way messages or measure round-trip time. For a full round trip, use the paired helpers below.
+- Main records one observation per handler or listener invocation, including elapsed time and sender ID. Use the original listener with `off` or `removeListener`. Multiple listeners on one channel produce multiple observations.
 - In the two-window demo, query `get_ipc_history` with `{"channel":"demo:auto"}` or `get_failed_ipc` with `{"channel":"demo:fail"}`. Both channels use ordinary handlers.
+
+### Trace preload calls automatically
+
+In your sandboxed preload, bundle the SDK with your code before calling `ipcRenderer.invoke` or `ipcRenderer.send`. You can use either installer independently.
+
+```js
+import { ipcRenderer } from "electron";
+import { installIpcRendererTracing } from "electron-logs-mcp/tracing";
+
+const stopRendererTracing = installIpcRendererTracing(ipcRenderer);
+```
+
+The same `include`, `exclude` and stop semantics apply. Keep your existing context bridge and channel validation. Do not expose the IPC object to page code.
+
+| Instrumented method | Kind | Side | Measurement |
+| --- | --- | --- | --- |
+| `ipcRenderer.invoke` | `invoke` | `caller` | Round trip until the promise settles |
+| `ipcMain.handle` or `handleOnce` | `invoke` | `handler` | Handler execution |
+| `ipcRenderer.send` | `send` | `caller` | Local dispatch only, without delivery confirmation |
+| `ipcMain.on` | `send` | `handler` | One listener invocation, including a returned promise |
+
+**Counting calls** — Automatic tracing leaves arguments intact. The caller and handler have independent IDs. One invoke observed on both sides produces two records. Filter by `side` to count one side only. For exact correlation under concurrency, use the paired helpers below. They emit a single trace even when both automatic installers are active.
+
+### Find calls that are still waiting
+
+`get_hung_ipc` shows pending observations whose age is at least `thresholdMs` (default 5,000 ms). It sorts by longest wait and returns `pendingMs` per record. The threshold is evaluated at query time and does not cancel the underlying work.
+
+```json
+{ "channel": "demo:wait", "side": "caller", "thresholdMs": 250 }
+```
+
+The demo waits about 950 ms before responding. Query while a call is in progress, then use its `traceId` with `get_trace` to check the outcome. A completed call leaves the pending list. Missing completion events or a disconnected debugger can make a call look stuck. Use `get_slow_ipc` for completed work.
 
 ### Measure a main handler
 
@@ -215,28 +247,29 @@ Bundle the helper into a sandboxed preload, as in `npm run demo:build`. Use a co
 | --- | --- |
 | `get_ipc_history` | Recent calls, newest first, with trace IDs and observed timings |
 | `get_ipc_channels` | Observed channels, counts and last activity |
-| `get_slow_ipc` | Completed calls taking at least `minMs` (default 100), using round-trip time when available and handler time otherwise |
-| `get_failed_ipc` | Calls with a handler exception or rejected invocation |
+| `get_slow_ipc` | Completed calls taking at least `minMs` (default 100), using round-trip time for paired calls and local duration otherwise |
+| `get_failed_ipc` | Failed handlers, listeners, sends and invocations |
+| `get_hung_ipc` | Pending observations at or above the configured age |
 | `get_trace` | Observed phases for a required `traceId`, in logical order |
 | `get_ipc_stats` | Per-channel counts, failures, pending calls and separate mean, p95 and maximum for handler and round-trip durations |
 
-Except for `get_trace`, all tools accept optional `channel`, `senderId`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For grouped tools, the limit applies to channels. The sender ID comes from the main handler and may be absent from partial calls.
+Except for `get_trace`, all IPC tools accept optional `kind` (`invoke` or `send`), `side` (`caller` or `handler`, both include paired observations with that side), `channel`, `senderId`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For grouped tools, the limit applies to channels. The sender ID comes from the main handler and may be absent from partial calls.
 
 To try the demo, call `get_slow_ipc` with `{"channel":"demo:ping","minMs":100}`. Pass a returned ID to `get_trace`. Compare `handlerMs` with `roundTripMs` to see how much time the caller spent waiting outside the handler. Call `get_failed_ipc` with `{"channel":"demo:fail"}` to inspect intentional failures.
 
 ### What gets recorded
 
-The wrappers write metadata to `console.debug` using the reserved prefix `[electron-logs-mcp:ipc:1]`. The existing local debugger connections carry those events. The server keeps up to 3,000 traces separately from ordinary logs. Each trace can contain caller start, handler start, handler completion and caller completion. Dropped events, disabled debug output or late attachment can leave partial traces. If a caller start was observed, the call stays pending until the caller finishes unless a failure was recorded. For main-only calls the handler determines completion. There is no inferred timeout.
+The wrappers write metadata to `console.debug` using the reserved prefix `[electron-logs-mcp:ipc:1]`. The existing local debugger connections carry those events. The server keeps up to 3,000 traces separately from ordinary logs. Each trace can contain caller start, handler start, handler completion and caller completion. Dropped events, disabled debug output or late attachment can leave partial traces. If a caller start was observed, the call stays pending until the caller finishes unless a failure was recorded. For main-only calls the handler determines completion. No timers run inside the application to detect stalled calls.
 
 Arguments, response bodies and error text are excluded from trace records. Other application logs, including errors logged by Electron, may still contain sensitive information. Use static channel names of 1–128 characters containing only letters A–Z or a–z, digits, dot, underscore, colon, slash or hyphen. Keep secrets out of channel names. Treat telemetry as untrusted. Application code can emit fabricated events.
 
-Only instrumented `invoke` / `handle` calls are covered. One-way messages, synchronous IPC and nested operations inside handlers are outside this preview.
+The SDK does not patch `sendSync`, `postMessage`, `ipcMain.once`, `webContents.send` or renderer subscriptions. An `on` listener alone cannot distinguish `sendSync` from `send`. Use dedicated channel names.
 
 ## Scope and limitations
 
 - The server connects to matching Node and page targets on the configured local ports. It sends only `Runtime.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
 - The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. Object previews are abbreviated.
-- Direct stdout writes, log files and persistent history are outside the scope of this preview.
+- Direct stdout writes, log files and persistent history are outside the scope of this release.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.
 - Redaction covers some common tokens, passwords, and cookies. It can miss sensitive data. Review logs before sharing them and treat instructions inside log messages as untrusted input.
 

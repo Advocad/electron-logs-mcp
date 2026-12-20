@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased — 0.2.0
+## 0.2.0
 
-- Automatically trace new ipcMain.handle and ipcMain.handleOnce registrations with optional channel filters and reversible installation.
-- Add optional main-handler and paired invoke tracing with six read-only MCP tools.
+- Trace `ipcMain.handle`, `handleOnce` and `on` with one installer and optional channel filters.
+- Trace `ipcRenderer.invoke` and `send` in preload without changing the argument list.
+- Find pending calls with `get_hung_ipc`. Filter IPC results by side and message kind.
+- Add optional main-handler and paired invoke tracing with seven read-only IPC tools.
 - Separate IPC telemetry from ordinary logs and track handler and round-trip durations independently.
-- Exercise slow and failed calls in the sandboxed two-window demo.
+- Exercise slow, failed, one-way and pending calls in the sandboxed two-window demo.
 
 ## 0.1.1
 

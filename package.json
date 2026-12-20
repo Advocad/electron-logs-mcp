@@ -22,7 +22,7 @@
     "typescript": "^7.1.2"
   },
   "version": "0.2.0",
-  "description": "Read Electron main, preload, and renderer logs over MCP using local debugger connections.",
+  "description": "Read Electron logs and trace IPC in main and preload with a local MCP server.",
   "license": "MIT",
   "author": "Advocad",
   "repository": {
@@ -33,6 +33,8 @@
     "electron",
     "mcp",
     "logging",
+    "ipc",
+    "tracing",
     "debugging",
     "devtools"
   ],
