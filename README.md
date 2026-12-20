@@ -8,12 +8,20 @@ For example, ask your client:
 
 ## Quick start
 
-Use Node.js 24+ and npm. To try the current code from GitHub, follow the source setup below. Once version 0.1.0 is published to npm, you can skip the clone and use this Codex configuration:
+Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.js runtime that launches the MCP server. Your Electron app can use its own bundled runtime.
+
+Check your version with `node --version`. To start the server over stdio, run:
+
+```sh
+npx -y electron-logs-mcp@0.1.1
+```
+
+The server waits for an MCP client on stdin. To have Codex start it automatically, add this configuration:
 
 ```toml
 [mcp_servers.electron_logs]
 command = "npx"
-args = ["-y", "electron-logs-mcp@0.1.0"]
+args = ["-y", "electron-logs-mcp@0.1.1"]
 ```
 
 Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
@@ -48,7 +56,7 @@ LIVE=1 npm test
 
 In PowerShell, use `$env:LIVE="1"; npm test`. The test checks for periodic messages from the main process and from each window's preload and renderer. Press Ctrl+C in the first terminal to stop the demo.
 
-Keep the Electron sandbox enabled. CI runs the two-window test on macOS and checks the npm package on Linux, macOS, and Windows.
+Keep the Electron sandbox enabled. CI checks the npm package on Node.js 22.24.0 and 24.x across Linux, macOS, and Windows. It also runs the two-window test on macOS with both Node.js versions.
 
 ## Connect your application
 

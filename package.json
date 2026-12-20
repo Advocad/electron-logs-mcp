@@ -2,7 +2,7 @@
   "name": "electron-logs-mcp",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=22.24.0"
   },
   "scripts": {
     "start": "node server.ts",
@@ -16,10 +16,10 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^24.19.5",
+    "@types/node": "^22.20.8",
     "typescript": "^7.1.2"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read Electron main, preload, and renderer logs over MCP using local debugger connections.",
   "license": "MIT",
   "author": "Advocad",

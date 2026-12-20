@@ -1,4 +1,5 @@
 import test from "node:test";
+import pkg from "./package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { receiver, logs, clean } from "./collector.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -36,6 +37,7 @@ test("MCP stdio + optional live Electron demo", async () => {
         },
       }),
     );
+    assert.equal(client.getServerVersion()?.version, pkg.version);
     const call = async (name, args = {}) =>
       JSON.parse(
         (await client.callTool({ name, arguments: args })).content[0].text,

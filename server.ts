@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { logs, status, watch, sources } from "./collector.ts";
 
-const server = new McpServer({ name: "electron-logs", version: "0.1.0" });
+const server = new McpServer({ name: "electron-logs", version: "0.1.1" });
 const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
 });

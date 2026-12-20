@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Lower the minimum Node.js version from 24 to 22.24.0.
+- Test source and packaged builds on Node.js 22.24.0 and 24.x on Linux, macOS, and Windows.
+- Verify that the MCP handshake reports the package version.
+
 ## 0.1.0
 
 First release for local Electron development on Node.js 24+.
