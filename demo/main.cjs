@@ -2,6 +2,13 @@ const { join } = require("node:path");
 const { installIpcTracing, tracePairedHandler } = require("../tracing.ts");
 const { app, BrowserWindow, ipcMain } = require("electron");
 installIpcTracing(ipcMain);
+ipcMain.on("demo:notify", (_event, message) => {
+  if (message !== "hello") throw Error("One-way arguments changed");
+});
+ipcMain.handle(
+  "demo:wait",
+  () => new Promise((resolve) => setTimeout(() => resolve("done"), 950)),
+);
 ipcMain.handle("demo:auto", (_event, left, right) => left + right);
 ipcMain.handle(
   "demo:ping",

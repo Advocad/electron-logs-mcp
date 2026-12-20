@@ -48,6 +48,7 @@ test("MCP stdio + optional live Electron demo", async () => {
         "get_logs",
         "get_status",
         "get_ipc_history",
+        "get_hung_ipc",
         "get_ipc_channels",
         "get_slow_ipc",
         "get_failed_ipc",
@@ -85,7 +86,10 @@ test("MCP stdio + optional live Electron demo", async () => {
     let slow, failed;
     for (let i = 0; i < 30; i++) {
       slow = await call("get_slow_ipc", { channel: "demo:ping", minMs: 100 });
-      failed = await call("get_failed_ipc", { channel: "demo:fail" });
+      failed = await call("get_failed_ipc", {
+        channel: "demo:fail",
+        side: "handler",
+      });
       if (
         new Set(
           slow.traces
@@ -105,7 +109,10 @@ test("MCP stdio + optional live Electron demo", async () => {
       trace.events.map((e) => e.phase),
       ["start", "start", "ok", "ok"],
     );
-    const automatic = await call("get_ipc_history", { channel: "demo:auto" });
+    const automatic = await call("get_ipc_history", {
+      channel: "demo:auto",
+      side: "handler",
+    });
     assert(
       automatic.traces.some(
         (r) =>
@@ -122,6 +129,41 @@ test("MCP stdio + optional live Electron demo", async () => {
       ["start", "ok"],
     );
     assert(failed.traces.every((r) => r.measuredAt === "handler"));
+    for (const side of ["handler", "caller"]) {
+      const notifications = await call("get_ipc_history", {
+        channel: "demo:notify",
+        kind: "send",
+        side,
+      });
+      assert(
+        notifications.traces.some(
+          (t) => t.status === "ok" && t.roundTripMs === undefined,
+        ),
+        side,
+      );
+    }
+    const automaticCaller = await call("get_ipc_history", {
+      channel: "demo:auto",
+      side: "caller",
+    });
+    assert(automaticCaller.traces.some((r) => r.roundTripMs !== undefined));
+    let hung;
+    for (let i = 0; i < 50; i++) {
+      hung = await call("get_hung_ipc", {
+        channel: "demo:wait",
+        side: "caller",
+        thresholdMs: 100,
+      });
+      if (hung.total) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert(hung.total > 0);
+    const traceId = hung.traces[0].traceId;
+    for (let i = 0; i < 40; i++) {
+      if ((await call("get_trace", { traceId })).status === "ok") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal((await call("get_trace", { traceId })).status, "ok");
     console.log(await call("get_status"));
   } finally {
     await client.close();

@@ -5,7 +5,7 @@ import { registerIpcTools } from "./ipc.ts";
 import { z } from "zod";
 import { logs, status, watch, sources } from "./collector.ts";
 
-const server = new McpServer({ name: "electron-logs", version: "0.2.0-dev.1" });
+const server = new McpServer({ name: "electron-logs", version: "0.2.0" });
 const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
 });

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -7,6 +8,7 @@ import { registerIpcTools, consumeIpc } from "./ipc.ts";
 import { logs, receiver } from "./collector.ts";
 import {
   installIpcTracing,
+  installIpcRendererTracing,
   marker,
   traceHandler,
   traceInvoke,
@@ -343,4 +345,137 @@ test("automatic tracing rethrows synchronous errors and finishes in-flight calls
     frames.map((f) => JSON.parse(f.slice(marker.length)).phase),
     ["start", "error", "start", "ok"],
   );
+});
+
+test("on preserves duplicate subscriptions, listener identity, once and teardown", async (t) => {
+  const main = Object.assign(new EventEmitter(), {
+    handle() {},
+    handleOnce() {},
+  });
+  const frames = capture(t);
+  const stop = installIpcTracing(main);
+  let seen = 0;
+  function listener(evt, message) {
+    assert.equal(this, main);
+    assert.equal(evt, event);
+    assert.equal(message, "private-data");
+    seen++;
+  }
+  const send = () => main.emit("one:way", event, "private-data");
+  assert.equal(main.on("one:way", listener), main);
+  main.on("one:way", listener);
+  assert.deepEqual(main.listeners("one:way"), [listener, listener]);
+  main.off("one:way", listener);
+  send();
+  main.removeListener("one:way", listener);
+  assert.equal(send(), false);
+  main.once("one:way", listener);
+  send();
+  assert.equal(send(), false);
+  main.on("one:way", listener);
+  stop();
+  send();
+  main.off("one:way", listener);
+  assert.equal(seen, 3);
+  assert.equal(frames.length, 2);
+  assert(!frames.join("").includes("private-data"));
+  replay(frames);
+  const call = await setup(t);
+  const { traces } = await call("get_ipc_history", {
+    kind: "send",
+    side: "handler",
+    channel: "one:way",
+  });
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0].senderId, 42);
+  assert.equal(traces[0].status, "ok");
+});
+
+test("renderer auto tracing forwards input, filters, handles errors and bypasses manual invoke", async (t) => {
+  const frames = capture(t);
+  const payload = { token: "private-key" };
+  const failure = Error("private-error");
+  const received = [];
+  const ipc = {
+    invoke(channel, ...args) {
+      assert.equal(this, ipc);
+      received.push([channel, ...args]);
+      return channel === "reject"
+        ? Promise.reject(failure)
+        : Promise.resolve(args.at(-1));
+    },
+    send(channel, ...args) {
+      assert.equal(this, ipc);
+      received.push([channel, ...args]);
+      if (channel === "throw") throw failure;
+    },
+  };
+  const original = { ...ipc };
+  const stop = installIpcRendererTracing(ipc, { exclude: ["skip"] });
+  assert.equal(installIpcRendererTracing(ipc), stop);
+  assert.equal(await ipc.invoke("auto:caller", payload), payload);
+  assert.equal(ipc.send("notify", payload), undefined);
+  ipc.send("skip", payload);
+  assert.deepEqual(received, [
+    ["auto:caller", payload],
+    ["notify", payload],
+    ["skip", payload],
+  ]);
+  await assert.rejects(ipc.invoke("reject"), (e) => e === failure);
+  assert.throws(
+    () => ipc.send("throw"),
+    (e) => e === failure,
+  );
+  await traceInvoke(ipc, "manual:invoke", payload);
+  assert.equal(received.at(-1).length, 3);
+  assert.equal(frames.length, 10);
+  assert(!frames.join("").includes("private-"));
+  stop();
+  stop();
+  assert.equal(ipc.invoke, original.invoke);
+  assert.equal(ipc.send, original.send);
+  replay(frames);
+  const call = await setup(t);
+  const stats = (
+    await call("get_ipc_stats", { channel: "notify", kind: "send" })
+  ).channels[0];
+  assert.equal(stats.send.samples, 1);
+  assert.equal(stats.roundTrip, null);
+  assert.equal((await call("get_failed_ipc", { channel: "throw" })).total, 1);
+  assert.equal((await call("get_failed_ipc", { channel: "reject" })).total, 1);
+});
+
+test("hung observations use a threshold, longest first, then disappear on settlement", async (t) => {
+  const call = await setup(t);
+  const filter = { channel: "hung:test" };
+  const emit = (row) =>
+    consumeIpc(
+      marker +
+        JSON.stringify({
+          ...filter,
+          side: "handler",
+          senderId: 8,
+          phase: "start",
+          ...row,
+        }),
+      "node",
+      true,
+    );
+  const old = { traceId: crypto.randomUUID(), time: Date.now() - 12000 };
+  const recent = { traceId: crypto.randomUUID(), time: Date.now() - 2000 };
+  emit(old);
+  emit(recent);
+  const defaults = await call("get_hung_ipc", filter);
+  assert.equal(defaults.total, 1);
+  assert.equal(defaults.traces[0].traceId, old.traceId);
+  assert(defaults.traces[0].pendingMs >= 12000);
+  const query = { ...filter, thresholdMs: 1000, limit: 1 };
+  const all = await call("get_hung_ipc", query);
+  assert.equal(all.total, 2);
+  assert.equal(all.traces.length, 1);
+  assert.equal(all.traces[0].traceId, old.traceId);
+  emit({ ...old, time: Date.now(), phase: "ok", durationMs: 12000 });
+  emit({ ...recent, time: Date.now(), phase: "error", durationMs: 2000 });
+  assert.equal((await call("get_hung_ipc", query)).total, 0);
+  assert.equal((await call("get_slow_ipc", filter)).total, 2);
 });

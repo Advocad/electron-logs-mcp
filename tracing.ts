@@ -25,8 +25,9 @@ function begin(
   traceId: string,
   side: "caller" | "handler",
   senderId?: number,
+  kind: "invoke" | "send" = "invoke",
 ) {
-  const info = { channel, traceId, side, senderId };
+  const info = { channel, traceId, side, senderId, kind };
   emit({ ...info, phase: "start" });
   const start = performance.now();
   return (phase: "ok" | "error") =>
@@ -87,7 +88,10 @@ export function tracePairedHandler<E extends Sender, A extends unknown[], R>(
 
 export function traceInvoke(ipc: Invoker, channel: string, ...args: unknown[]) {
   const id = crypto.randomUUID();
-  return observe(channel, id, "caller", () => ipc.invoke(channel, id, ...args));
+  const invoke = (ipc.invoke as PatchedInvoke)[rawInvoke] ?? ipc.invoke;
+  return observe(channel, id, "caller", () =>
+    invoke.call(ipc, channel, id, ...args),
+  );
 }
 
 type Listener<E extends Sender> = (event: E, ...args: any[]) => unknown;
@@ -108,114 +112,159 @@ export interface IpcTracingOptions {
 
 const installed = Symbol.for("electron-logs-mcp.install.v1");
 
-/** Install before registering handlers. Returns an idempotent uninstall function. */
-export function installIpcTracing<E extends Sender>(
-  ipcMain: MainPort<E>,
-  options: IpcTracingOptions = {},
-): () => void {
-  const prior = (ipcMain.handle as Register<E> & { [installed]?: () => void })[
-    installed
-  ];
-  if (prior) return prior;
+const rawInvoke = Symbol.for("electron-logs-mcp.original.invoke");
+type PatchedInvoke = Invoker["invoke"] & { [rawInvoke]?: Invoker["invoke"] };
+type Method = (this: any, ...args: any[]) => any;
+type Kind = "invoke" | "send";
 
+function observeAuto(
+  channel: string,
+  kind: Kind,
+  run: () => unknown,
+  event?: Sender,
+) {
+  let finish: ReturnType<typeof begin>;
+  try {
+    finish = begin(
+      channel,
+      crypto.randomUUID(),
+      event ? "handler" : "caller",
+      event?.sender.id,
+      kind,
+    );
+  } catch {
+    // A missing crypto API or destroyed sender must not prevent dispatch.
+    return run();
+  }
+  try {
+    const result = run();
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      return Promise.resolve(result).then(
+        (value) => {
+          finish("ok");
+          return value;
+        },
+        (error) => {
+          finish("error");
+          throw error;
+        },
+      );
+    }
+    finish("ok");
+    return result;
+  } catch (error) {
+    finish("error");
+    throw error;
+  }
+}
+
+// Install on one instance only. Preserve inherited methods and third-party hooks.
+function install(
+  port: object,
+  side: "caller" | "handler",
+  options: IpcTracingOptions,
+) {
+  const main = side === "handler";
+  const methods = port as Record<string, Method>;
+  const first = methods[main ? "handle" : "invoke"] as Method & {
+    [installed]?: () => void;
+  };
+  if (first[installed]) return first[installed];
   const include = options.include && new Set(options.include);
   const exclude = new Set(options.exclude);
+  const enabled = (name: string) =>
+    typeof name === "string" &&
+    channelPattern.test(name) &&
+    (!include || include.has(name)) &&
+    !exclude.has(name);
   let active = true;
-  // Electron's handleOnce can call this.handle internally with a new listener.
   let delegating = false;
   const restores: (() => void)[] = [];
   function stop() {
     if (!active) return;
     active = false;
-    for (const restore of restores.reverse()) restore();
+    for (const undo of restores.reverse()) undo();
   }
+  function patch(key: string) {
+    const original = methods[key];
+    if (typeof original !== "function") return;
+    const descriptor = Object.getOwnPropertyDescriptor(port, key);
+    const kind: Kind = key === "on" || key === "send" ? "send" : "invoke";
+    function intercept(this: unknown, channel: string, ...args: any[]) {
+      const run = () => original.call(this, channel, ...args);
+      if (!active || this !== port || delegating) return run();
+      if (!main)
+        return enabled(channel) ? observeAuto(channel, kind, run) : run();
 
-  function patch(key: keyof MainPort<E>) {
-    const original = ipcMain[key];
-    const descriptor = Object.getOwnPropertyDescriptor(ipcMain, key);
-    function register(
-      this: MainPort<E>,
-      channel: string,
-      handler: Listener<E>,
-    ) {
-      if (!active || delegating || this !== ipcMain)
-        return original.call(this, channel, handler);
-
-      let listener = handler;
+      const handler = args[0];
       if (
+        enabled(channel) &&
         typeof handler === "function" &&
         !(wrapped in handler) &&
-        typeof channel === "string" &&
-        channelPattern.test(channel) &&
-        (!include || include.has(channel)) &&
-        !exclude.has(channel)
+        !(
+          key === "on" &&
+          (handler.listener ||
+            ["newListener", "removeListener"].includes(channel))
+        )
       ) {
-        listener = mark(function (this: unknown, event: E, ...args: any[]) {
-          const run = () => handler.call(this, event, ...args);
-          if (!active) return run();
-          let finish: ReturnType<typeof begin>;
-          try {
-            finish = begin(
-              channel,
-              crypto.randomUUID(),
-              "handler",
-              event.sender.id,
-            );
-          } catch {
-            // Diagnostics must not prevent dispatch, even if the sender has gone away.
-            return run();
-          }
-          try {
-            const result = run();
-            if (
-              result &&
-              typeof (result as PromiseLike<unknown>).then === "function"
-            ) {
-              return Promise.resolve(result).then(
-                (value) => {
-                  finish("ok");
-                  return value;
-                },
-                (error) => {
-                  finish("error");
-                  throw error;
-                },
-              );
-            }
-            finish("ok");
-            return result;
-          } catch (error) {
-            finish("error");
-            throw error;
-          }
+        const listener = mark(function (this: unknown, ...received: any[]) {
+          const dispatch = () => handler.apply(this, received);
+          const event = received[0];
+          if (!active || !event?.sender) return dispatch();
+          return observeAuto(channel, kind, dispatch, event);
         });
+        // Node's EventEmitter uses .listener for listeners(), off() and removeListener(). Leave once wrappers untouched.
+        if (key === "on")
+          Object.defineProperty(listener, "listener", { value: handler });
+        args[0] = listener;
       }
+      // handleOnce may delegate to handle internally.
       delegating = key === "handleOnce";
       try {
-        return original.call(this, channel, listener);
+        return run();
       } finally {
         delegating = false;
       }
     }
-    Object.defineProperty(register, installed, { value: stop });
-    Object.defineProperty(ipcMain, key, {
-      value: register,
+    Object.defineProperty(intercept, installed, { value: stop });
+    if (key === "invoke")
+      Object.defineProperty(intercept, rawInvoke, { value: original });
+    Object.defineProperty(port, key, {
+      value: intercept,
       writable: true,
       configurable: descriptor?.configurable ?? true,
       enumerable: descriptor?.enumerable ?? false,
     });
     restores.push(() => {
-      if (ipcMain[key] !== register) return;
-      if (descriptor) Object.defineProperty(ipcMain, key, descriptor);
-      else Reflect.deleteProperty(ipcMain, key);
+      if (methods[key] !== intercept) return;
+      if (descriptor) Object.defineProperty(port, key, descriptor);
+      else Reflect.deleteProperty(port, key);
     });
   }
   try {
-    patch("handle");
-    patch("handleOnce");
+    for (const key of main
+      ? ["handle", "handleOnce", "on"]
+      : ["invoke", "send"])
+      patch(key);
   } catch (error) {
     stop();
     throw error;
   }
   return stop;
+}
+
+/** Install before registering main handlers and event listeners. */
+export function installIpcTracing<E extends Sender>(
+  ipcMain: MainPort<E>,
+  options: IpcTracingOptions = {},
+): () => void {
+  return install(ipcMain, "handler", options);
+}
+
+/** Install in preload before invoking or sending. Leaves all wire arguments intact. */
+export function installIpcRendererTracing(
+  ipcRenderer: Invoker,
+  options: IpcTracingOptions = {},
+): () => void {
+  return install(ipcRenderer, "caller", options);
 }
