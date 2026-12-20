@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — 0.2.0
+
+- Add optional main-handler and paired invoke tracing with six read-only MCP tools.
+- Separate IPC telemetry from ordinary logs and track handler and round-trip durations independently.
+- Exercise slow and failed calls in the sandboxed two-window demo.
+
 ## 0.1.1
 
 - Lower the minimum Node.js version from 24 to 22.24.0.

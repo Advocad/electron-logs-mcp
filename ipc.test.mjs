@@ -180,3 +180,31 @@ test("bounded store evicts old calls and keeps pending calls separate", async (t
     0,
   );
 });
+
+test("a completed handler does not finish a pending round trip", async (t) => {
+  const call = await setup(t);
+  const traceId = crypto.randomUUID();
+  const common = { traceId, time: 123, channel: "pending" };
+  consumeIpc(
+    marker + JSON.stringify({ ...common, side: "caller", phase: "start" }),
+    "page",
+    false,
+  );
+  consumeIpc(
+    marker +
+      JSON.stringify({
+        ...common,
+        side: "handler",
+        senderId: 3,
+        phase: "ok",
+        durationMs: 120,
+      }),
+    "node",
+    true,
+  );
+  const trace = await call("get_trace", { traceId });
+  assert.equal(trace.status, "pending");
+  assert.equal(trace.handlerMs, 120);
+  assert.equal(trace.durationMs, undefined);
+  assert.equal((await call("get_slow_ipc", { channel: "pending" })).total, 0);
+});

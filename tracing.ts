@@ -2,7 +2,9 @@
 export const marker = "[electron-logs-mcp:ipc:1]";
 export const tracePattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 type Sender = { sender: { id: number } };
-type Invoker = { invoke(channel: string, ...args: any[]): Promise<any> };
+type Invoker = {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+};
 
 function emit(data: object) {
   try {
@@ -18,7 +20,7 @@ async function observe<T>(
   side: "caller" | "handler",
   run: () => T,
   senderId?: number,
-) {
+): Promise<Awaited<T>> {
   const info = { channel, traceId, side, senderId };
   emit({ ...info, phase: "start" });
   const start = performance.now();

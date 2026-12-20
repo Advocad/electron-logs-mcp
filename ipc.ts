@@ -81,7 +81,9 @@ function summary(t: Trace) {
     (e) => e.side === "handler" && e.phase !== "start",
   );
   const main = t.events.find((e) => e.side === "handler");
-  const end = caller ?? handler;
+  // Do not treat a completed handler as a completed round trip while
+  // a caller is still waiting for its response.
+  const end = t.events.some((e) => e.side === "caller") ? caller : handler;
   return {
     traceId: t.traceId,
     channel: t.channel,
@@ -217,13 +219,11 @@ export function registerIpcTools(server: McpServer) {
       const all = groups(f);
       return result({
         total: all.length,
-        channels: all
-          .slice(0, f.limit)
-          .map(([channel, g]) => ({
-            channel,
-            calls: g.length,
-            lastSeen: g[0].time,
-          })),
+        channels: all.slice(0, f.limit).map(([channel, g]) => ({
+          channel,
+          calls: g.length,
+          lastSeen: g[0].time,
+        })),
       });
     },
   );

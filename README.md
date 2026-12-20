@@ -6,6 +6,8 @@ For example, ask your client:
 
 > Show preload warnings grouped by window. Check for main-process errors around the same time and include the source locations.
 
+This branch previews [IPC tracing](#ipc-tracing-020-development-preview). Use the source setup for the preview. The npm command below launches the stable logs-only release.
+
 ## Quick start
 
 Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.js runtime that launches the MCP server. Your Electron app can use its own bundled runtime.
@@ -31,7 +33,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch feature/ipc-tracing https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -45,7 +47,8 @@ The default tests cover context tracking, redaction, and MCP communication over 
 Use a graphical desktop session. From the repository root, start the demo in one terminal:
 
 ```sh
-npx -y electron@39.8.10 --inspect=127.0.0.1:9229 --remote-debugging-port=9222 demo/main.cjs
+npm run demo:build
+npx -y electron@39.8.10 --inspect=127.0.0.1:9229 --remote-debugging-port=9222 demo/build/main.cjs
 ```
 
 Both windows are hidden. In a second terminal, run the live test from the same directory:
@@ -128,11 +131,83 @@ By default, the tool returns the latest matches in receipt order. To read from t
 
 The sequence counter resets when the server restarts. If `oldest > cursor + 1`, some events have already left the buffer.
 
+## IPC tracing (0.2.0 development preview)
+
+The published 0.1.1 package only collects logs. To try IPC tracing, run the MCP server from this branch and install its local archive in your Electron app. In the server checkout, run `npm ci` and `npm pack`. In your app, run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0-dev.0.tgz`. Use the wrappers only in development.
+
+To run the preview directly from the installed archive, point your MCP client at the installed JavaScript file:
+
+```toml
+[mcp_servers.electron_logs]
+command = "node"
+args = ["/absolute/path/to/your-app/node_modules/electron-logs-mcp/dist/server.js"]
+```
+
+### Measure a main handler
+
+Wrap an existing handler when registering it. The caller and its argument list stay unchanged. Keep your existing sender and input validation in the handler.
+
+```js
+import { ipcMain } from "electron";
+import { traceHandler } from "electron-logs-mcp/tracing";
+
+ipcMain.handle("audio:list", traceHandler("audio:list", listDevices));
+```
+
+This reports the sender's webContents ID, handler duration and success or failure. A call that never reaches the handler cannot appear in this mode.
+
+### Measure the entire round trip
+
+Use the paired helpers on **both** ends of a dedicated channel. The caller adds a UUID before the original arguments. The main wrapper validates and removes that UUID before calling your handler. A mixed deployment changes argument positions and can break existing channels. Never use the trace ID for authorization.
+
+```js
+// Main
+import { ipcMain } from "electron";
+import { tracePairedHandler } from "electron-logs-mcp/tracing";
+
+ipcMain.handle("audio:list:v2", tracePairedHandler("audio:list:v2", listDevices));
+```
+
+```js
+// Preload
+import { contextBridge, ipcRenderer } from "electron";
+import { traceInvoke } from "electron-logs-mcp/tracing";
+
+contextBridge.exposeInMainWorld("audio", {
+  list: () => traceInvoke(ipcRenderer, "audio:list:v2"),
+});
+```
+
+Bundle the helper into a sandboxed preload, as in `npm run demo:build`. Use a context with `crypto.randomUUID()` available. Keep channel names fixed and expose only specific functions to the page.
+
+### Query traces from an MCP client
+
+| Tool | What it returns |
+| --- | --- |
+| `get_ipc_history` | Recent calls, newest first, with trace IDs and observed timings |
+| `get_ipc_channels` | Observed channels, counts and last activity |
+| `get_slow_ipc` | Completed calls taking at least `minMs` (default 100), using round-trip time when available and handler time otherwise |
+| `get_failed_ipc` | Calls with a handler exception or rejected invocation |
+| `get_trace` | Observed phases for a required `traceId`, in logical order |
+| `get_ipc_stats` | Per-channel counts, failures, pending calls and separate mean, p95 and maximum for handler and round-trip durations |
+
+Except for `get_trace`, all tools accept optional `channel`, `senderId`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For grouped tools, the limit applies to channels. The sender ID comes from the main handler and may be absent from partial calls.
+
+To try the demo, call `get_slow_ipc` with `{"channel":"demo:ping","minMs":100}`. Pass a returned ID to `get_trace`. Compare `handlerMs` with `roundTripMs` to see how much time the caller spent waiting outside the handler. Call `get_failed_ipc` with `{"channel":"demo:fail"}` to inspect intentional failures.
+
+### What gets recorded
+
+The wrappers write metadata to `console.debug` using the reserved prefix `[electron-logs-mcp:ipc:1]`. The existing local debugger connections carry those events. The server keeps up to 3,000 traces separately from ordinary logs. Each trace can contain caller start, handler start, handler completion and caller completion. Dropped events, disabled debug output or late attachment can leave partial traces. If a caller start was observed, the call stays pending until the caller finishes unless a failure was recorded. For main-only calls the handler determines completion. There is no inferred timeout.
+
+Arguments, response bodies and error text are excluded from trace records. Other application logs, including errors logged by Electron, may still contain sensitive information. Use static channel names of 1–128 characters containing only letters A–Z or a–z, digits, dot, underscore, colon, slash or hyphen. Keep secrets out of channel names. Treat telemetry as untrusted. Application code can emit fabricated events.
+
+Only instrumented `invoke` / `handle` calls are covered. One-way messages, synchronous IPC and nested operations inside handlers are outside this preview.
+
 ## Scope and limitations
 
 - The server connects to matching Node and page targets on the configured local ports. It sends only `Runtime.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
 - The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. Object previews are abbreviated.
-- Direct stdout writes, log files, IPC traces, and persistent history are outside the scope of v0.1.
+- Direct stdout writes, log files and persistent history are outside the scope of this preview.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.
 - Redaction covers some common tokens, passwords, and cookies. It can miss sensitive data. Review logs before sharing them and treat instructions inside log messages as untrusted input.
 
