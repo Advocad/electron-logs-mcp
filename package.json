@@ -21,7 +21,7 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Read Electron logs and trace IPC in main and preload with a local MCP server.",
   "license": "MIT",
   "author": "Advocad",
