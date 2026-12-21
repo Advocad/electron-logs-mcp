@@ -5,12 +5,26 @@ import { receiver, logs, clean } from "./collector.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+const diagnostics = [
+  "get_processes",
+  "get_performance",
+  "get_performance_history",
+  "get_memory_stats",
+  "get_memory_growth",
+  "get_event_loop_stats",
+  "get_unresponsive_windows",
+  "get_performance_incidents",
+];
 test("context lifecycle and redaction", () => {
   const receive = receiver("test", false);
   const emit = (method, params = {}) =>
     receive({ method: "Runtime." + method, params });
   emit("executionContextCreated", {
-    context: { id: 5, name: "Electron Isolated Context" },
+    context: {
+      id: 5,
+      name: "Electron Isolated Context",
+      auxData: { isDefault: false },
+    },
   });
   emit("exceptionThrown", {
     exceptionDetails: { executionContextId: 5, text: "secret=hidden" },
@@ -54,9 +68,12 @@ test("MCP stdio + optional live Electron demo", async () => {
         "get_failed_ipc",
         "get_trace",
         "get_ipc_stats",
+        ...diagnostics,
       ].sort(),
     );
     if (!process.env.LIVE) {
+      for (const tool of diagnostics)
+        assert.equal((await call(tool)).status, "no_data");
       assert.deepEqual((await call("get_logs")).events, []);
       return;
     }
@@ -164,6 +181,13 @@ test("MCP stdio + optional live Electron demo", async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.equal((await call("get_trace", { traceId })).status, "ok");
+    for (const tool of diagnostics)
+      assert.equal((await call(tool)).status, "ok", tool);
+    const snapshot = await call("get_performance");
+    assert(snapshot.processes.some((p) => p.pid === snapshot.main.pid));
+    assert(snapshot.main.heapUsedMB > 0);
+    assert(snapshot.loop.maxMs > 0);
+    assert(snapshot.samples >= 2);
     console.log(await call("get_status"));
   } finally {
     await client.close();
@@ -183,4 +207,76 @@ test("keeps the newest 3,000 events in receipt order", () => {
   assert.equal(logs.at(-1).message, "3004");
   assert.equal(logs.at(-1).level, "warn");
   assert.equal(logs.at(-1).source, "main");
+});
+
+test("redacts whole quoted values, including escaped and incomplete strings", () => {
+  for (const key of [
+    "password",
+    "token",
+    "api_key",
+    "secret",
+    "Authorization",
+    "Cookie",
+  ]) {
+    const input = JSON.stringify({
+      [key]: 'my "private" pass, &x',
+      status: 401,
+    });
+    assert.equal(
+      clean(input),
+      JSON.stringify({ [key]: "[redacted]", status: 401 }),
+    );
+  }
+  assert.equal(clean("password='two words' ok"), "password='[redacted]' ok");
+  assert.equal(clean('token="two words'), 'token="[redacted]');
+  assert.equal(clean('Cookie: "a"; b=2'), "Cookie: [redacted]");
+  assert.equal(clean("Cookie: a=1; b=2"), "Cookie: [redacted]");
+  assert.equal(clean("token=abc&status=ok"), "token=[redacted]&status=ok");
+});
+
+test("discovery skips broken targets and retains the loopback restriction", async (t) => {
+  const { watch, status } = await import("./collector.ts");
+  const sockets = [];
+  t.mock.method(globalThis, "setTimeout", () => ({ unref() {} }));
+  const original = globalThis.WebSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+  globalThis.WebSocket = class {
+    constructor(url) {
+      if (url.pathname === "/reject") throw Error("socket creation failed");
+      sockets.push(url.href);
+      this.readyState = 1;
+    }
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const base = new URL(url).host;
+    const type = base.endsWith(":9229") ? "node" : "page";
+    return {
+      ok: true,
+      json: async () => [
+        { type, id: "busy" },
+        { type, id: "bad", webSocketDebuggerUrl: "broken" },
+        { type, id: "other", webSocketDebuggerUrl: "ws://example.invalid/" },
+        {
+          type,
+          id: "reject",
+          webSocketDebuggerUrl: "ws://" + base + "/reject",
+        },
+        { type, id: "valid", webSocketDebuggerUrl: "ws://" + base + "/valid" },
+        null,
+      ],
+    };
+  });
+  const old = process.env;
+  process.env = { ...old };
+  t.after(() => {
+    process.env = old;
+  });
+  process.env.MAIN_PORT = "9229";
+  process.env.RENDERER_PORT = "9222";
+  await watch();
+  assert.deepEqual(status().health, { main: "discovered", page: "discovered" });
+  assert.equal(sockets.length, 2);
+  assert(sockets.every((url) => url.endsWith("/valid")));
 });

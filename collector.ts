@@ -1,17 +1,33 @@
+import { consumePerformance } from "./metrics.ts";
+import { marker } from "./tracing.ts";
 import { consumeIpc } from "./ipc.ts";
 import { inspect } from "node:util";
 
 export function clean(s: string) {
+  // Consume an entire quoted value, even if a log ends mid-string.
+  // Unquoted headers can contain multiple credentials on the same line.
   return s
     .replace(
-      /((?:authorization|cookie|set-cookie)["']?\s*[:=]\s*).*/gi,
+      /((?:authorization|cookie|set-cookie)\s*[:=]\s*).*/gi,
+      "$1[redacted]",
+    )
+    .replace(
+      /((?:authorization|set-cookie|cookie|token|password|secret|api[_-]?key)["']?\s*[:=]\s*)("(?:[^"\\]|\\[\s\S])*"?|'(?:[^'\\]|\\[\s\S])*'?)/gi,
+      (_, prefix, value) => {
+        const quote = value[0];
+        const end = value.length > 1 && value.endsWith(quote) ? quote : "";
+        return prefix + quote + "[redacted]" + end;
+      },
+    )
+    .replace(
+      /((?:authorization|cookie|set-cookie)["']?\s*[:=]\s*)(?=[^\s"']).*/gi,
+      "$1[redacted]",
+    )
+    .replace(
+      /((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*)[^"'\s&,}]+/gi,
       "$1[redacted]",
     )
     .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(
-      /((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*["']?)[^"'\s&,}]+/gi,
-      "$1[redacted]",
-    )
     .slice(0, 2000);
 }
 export const sources = ["main", "preload", "renderer", "unknown"] as const;
@@ -32,15 +48,15 @@ const preload = process.env.PRELOAD_FILE || "preload.js";
 export function receiver(target: string, main: boolean) {
   const contexts = new Map<number, Source>();
   return ({ method, params: p }: any) => {
-    if (!p) return;
     if (method === "Runtime.executionContextsCleared") contexts.clear();
+    if (!p) return;
     if (method === "Runtime.executionContextDestroyed")
       contexts.delete(p.executionContextId);
     if (method === "Runtime.executionContextCreated") {
       const c = p.context;
       contexts.set(
         c.id,
-        c.name === "Electron Isolated Context"
+        c.name === "Electron Isolated Context" && c.auxData?.isDefault === false
           ? "preload"
           : c.auxData?.isDefault
             ? "renderer"
@@ -76,10 +92,17 @@ export function receiver(target: string, main: boolean) {
       !e &&
       p.type === "debug" &&
       p.args?.length === 1 &&
-      typeof p.args[0].value === "string" &&
-      consumeIpc(p.args[0].value, target, main)
-    )
-      return;
+      typeof p.args[0].value === "string"
+    ) {
+      const value = p.args[0].value;
+      if (consumePerformance(value, main)) return;
+      // Filename hints are for log labels only. Never trust them for IPC.
+      if (value.startsWith(marker)) {
+        if (main || contexts.get(id) === "preload")
+          consumeIpc(value, target, main);
+        return;
+      }
+    }
     logs.push({
       seq: ++seq,
       time: Math.floor(p.timestamp ?? Date.now()),
@@ -125,16 +148,35 @@ async function discover(main: boolean) {
     health[kind] = "no matching targets";
     for (const t of targets) {
       if (
+        typeof t?.id !== "string" ||
+        !t.id ||
+        typeof t.webSocketDebuggerUrl !== "string" ||
         t.type !== (main ? "node" : "page") ||
-        t.url?.startsWith("devtools://")
+        (typeof t.url === "string" && t.url.startsWith("devtools://"))
       )
         continue;
-      const url = new URL(t.webSocketDebuggerUrl);
-      if (url.protocol !== "ws:" || url.host !== base) continue;
+      const url = URL.parse(t.webSocketDebuggerUrl);
+      if (
+        !url ||
+        url.protocol !== "ws:" ||
+        url.host !== base ||
+        url.username ||
+        url.password ||
+        url.hash
+      )
+        continue;
       const key = kind + "/" + t.id;
+      if (connections.has(key)) {
+        health[kind] = "discovered";
+        continue;
+      }
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        continue;
+      }
       health[kind] = "discovered";
-      if (connections.has(key)) continue;
-      const ws = new WebSocket(url);
       connections.set(key, ws);
       const receive = receiver(key, main);
       const timer = setTimeout(() => ws.close(), 4000);

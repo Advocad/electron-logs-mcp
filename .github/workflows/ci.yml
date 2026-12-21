@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, feature/ipc-tracing]
+    branches: [main, feature/ipc-tracing, feature/performance-diagnostics]
   pull_request:
   workflow_dispatch:
 

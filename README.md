@@ -8,6 +8,8 @@ For example, ask your client:
 
 For opt-in [IPC tracing](#ipc-tracing), add the tracing SDK to your development build. Inspect slow handlers, failed requests, one-way notifications and calls that are still waiting for a response.
 
+Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. The server exposes 17 read-only MCP tools.
+
 ## Quick start
 
 Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.js runtime that launches the MCP server. Your Electron app can use its own bundled runtime.
@@ -15,7 +17,7 @@ Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.j
 Check your version with `node --version`. To start the server over stdio, run:
 
 ```sh
-npx -y electron-logs-mcp@0.2.0
+npx -y electron-logs-mcp@0.3.0
 ```
 
 The server waits for an MCP client on stdin. To have Codex start it automatically, add this configuration:
@@ -23,7 +25,7 @@ The server waits for an MCP client on stdin. To have Codex start it automaticall
 ```toml
 [mcp_servers.electron_logs]
 command = "npx"
-args = ["-y", "electron-logs-mcp@0.2.0"]
+args = ["-y", "electron-logs-mcp@0.3.0"]
 ```
 
 Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
@@ -33,7 +35,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch v0.2.0 https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.3.0 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -133,9 +135,9 @@ The sequence counter resets when the server restarts. If `oldest > cursor + 1`, 
 
 ## IPC tracing
 
-Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.2.0`. Keep tracing in development builds only.
+Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.3.0`. Keep tracing in development builds only.
 
-For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.2.0.tgz` inside your app. To launch the matching server from the installed archive:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.3.0.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]
@@ -173,6 +175,8 @@ await import("./handlers.js");
 - In the two-window demo, query `get_ipc_history` with `{"channel":"demo:auto"}` or `get_failed_ipc` with `{"channel":"demo:fail"}`. Both channels use ordinary handlers.
 
 ### Trace preload calls automatically
+
+Enable Electron's `contextIsolation` for caller tracing. The collector accepts caller events only from an active, non-default Electron isolated context identified by CDP. The `PRELOAD_FILE` setting only labels logs. Main-process tracing works independently.
 
 In your sandboxed preload, bundle the SDK with your code before calling `ipcRenderer.invoke` or `ipcRenderer.send`. You can use either installer independently.
 
@@ -264,6 +268,56 @@ The wrappers write metadata to `console.debug` using the reserved prefix `[elect
 Arguments, response bodies and error text are excluded from trace records. Other application logs, including errors logged by Electron, may still contain sensitive information. Use static channel names of 1–128 characters containing only letters A–Z or a–z, digits, dot, underscore, colon, slash or hyphen. Keep secrets out of channel names. Treat telemetry as untrusted. Application code can emit fabricated events.
 
 The SDK does not patch `sendSync`, `postMessage`, `ipcMain.once`, `webContents.send` or renderer subscriptions. An `on` listener alone cannot distinguish `sendSync` from `send`. Use dedicated channel names.
+
+## Performance diagnostics
+
+Use the matching SDK and server in development. Install before Electron is ready and before creating windows. Only the main Inspector connection is required for these eight tools.
+
+```ts
+import { app } from "electron";
+import { installPerformanceTracing } from "electron-logs-mcp/performance";
+
+if (!app.isPackaged && process.env.ELECTRON_DIAGNOSTICS === "1") {
+  const stop = installPerformanceTracing(app);
+  // Call stop() for early teardown. The SDK also stops on will-quit.
+}
+```
+
+The optional second argument defaults to the following settings.
+
+```js
+{
+  sampleIntervalMs: 2000,
+  historyMinutes: 30,
+  thresholds: {
+    cpuPercent: 80,
+    memoryMB: 1024,
+    eventLoopLagMs: 100,
+    memoryGrowthMBPerMin: 10
+  }
+}
+```
+
+| MCP tool | What to look for |
+| --- | --- |
+| `get_processes` | Processes that appeared or disappeared between samples, identified by PID and creation time |
+| `get_performance` | Latest CPU, working sets, main heap, loop delay and process uptime at app readiness |
+| `get_performance_history` | Recent snapshots with optional process list filter by `pid` |
+| `get_memory_stats` | Process working sets, private memory where available and main V8 heap, external memory and RSS |
+| `get_memory_growth` | Changes in working set or main heap for current processes, optionally by `pid` |
+| `get_event_loop_stats` | Mean, p95 and maximum main event loop delay per interval |
+| `get_unresponsive_windows` | WebContents ID, OS PID, freeze duration and recovery or destruction |
+| `get_performance_incidents` | Per-sample threshold crossings, freezes and sustained growth with log sequence numbers and IPC trace IDs within ±2 seconds |
+
+Ask your client to find the biggest main loop delay during the last five minutes, check nearby IPC traces and compare memory before and after the operation. Matching timestamps alone cannot establish cause. IPC references require tracing. Log references require the corresponding log sources.
+
+History uses Unix milliseconds and lives in the MCP server. The server retains one SDK session, up to 7,200 samples, at most 128 processes per frame. Choose 250–60,000 ms and 1–30 whole minutes. Use `minutes` relative to the newest sample and `limit` (1–100, default 20) for recent history, changes, freezes or incidents. Check `no_data` and `stale` before interpreting results. Reconnecting can miss events. Late SDK installation misses readiness and existing WebContents. Each sample emits one debug line, visible in the application console. The SDK records no heap dumps or window URLs.
+
+MB fields use MiB. Shared memory may appear in multiple working sets. CPU is Electron's per-process percentage and is unavailable for the first observation. Other calls to getAppMetrics can affect the measurement interval. Loop delay uses a 20 ms resolution and is reported after the loop resumes. Renderer V8 heap and individual JavaScript stacks are outside this tool's scope.
+
+Growth needs at least six samples spanning 30 seconds. Three consecutive groups must have increasing minima and the rate between the first and last minima must reach the configured threshold. A gap longer than three intervals resets the series. Sustained growth warrants investigation and does not prove a leak.
+
+For a local exercise, set `DEMO_LOAD=1` when launching the demo. It blocks the main loop for about 150 ms every two seconds for 24 cycles, retains up to 48 MiB of buffers and releases the references five seconds later. RSS may stay high after release. Leave this flag off for normal use.
 
 ## Scope and limitations
 

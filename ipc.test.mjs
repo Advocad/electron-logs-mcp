@@ -39,14 +39,23 @@ function capture(t) {
   return messages;
 }
 function replay(messages) {
+  const node = receiver("node", true);
+  const window = receiver("window", false);
+  window({
+    method: "Runtime.executionContextCreated",
+    params: {
+      context: {
+        id: 1,
+        name: "Electron Isolated Context",
+        auxData: { isDefault: false },
+      },
+    },
+  });
   for (const value of messages) {
     const main = JSON.parse(value.slice(marker.length)).side === "handler";
-    receiver(
-      main ? "node" : "window",
-      main,
-    )({
+    (main ? node : window)({
       method: "Runtime.consoleAPICalled",
-      params: { type: "debug", args: [{ value }] },
+      params: { type: "debug", executionContextId: 1, args: [{ value }] },
     });
   }
 }
@@ -478,4 +487,88 @@ test("hung observations use a threshold, longest first, then disappear on settle
   emit({ ...recent, time: Date.now(), phase: "error", durationMs: 2000 });
   assert.equal((await call("get_hung_ipc", query)).total, 0);
   assert.equal((await call("get_slow_ipc", filter)).total, 2);
+});
+
+test("only live isolated preload contexts can submit caller frames", async (t) => {
+  const call = await setup(t);
+  const channel = "test:isolated";
+  const receive = receiver("page/isolation", false);
+  const emit = (method, params) =>
+    receive({ method: "Runtime." + method, params });
+  const context = (isDefault) =>
+    emit("executionContextCreated", {
+      context: {
+        id: 21,
+        name: "Electron Isolated Context",
+        auxData: { isDefault },
+      },
+    });
+  const send = () =>
+    emit("consoleAPICalled", {
+      type: "debug",
+      executionContextId: 21,
+      stackTrace: { callFrames: [{ url: "file:///preload.js" }] },
+      args: [
+        {
+          value:
+            marker +
+            JSON.stringify({
+              channel,
+              traceId: crypto.randomUUID(),
+              time: Date.now(),
+              side: "caller",
+              phase: "start",
+            }),
+        },
+      ],
+    });
+  const count = logs.length;
+  send();
+  context(true);
+  send();
+  context(false);
+  send();
+  emit("executionContextDestroyed", { executionContextId: 21 });
+  send();
+  context(false);
+  emit("executionContextsCleared");
+  send();
+  assert.equal((await call("get_ipc_history", { channel })).total, 1);
+  assert.equal(logs.length, count);
+});
+
+for (const wrap of [traceHandler, tracePairedHandler]) {
+  test(wrap.name + " preserves dispatch when sender is destroyed", async () => {
+    const destroyed = {
+      sender: {
+        get id() {
+          throw Error("destroyed");
+        },
+      },
+    };
+    const args = wrap === traceHandler ? [] : [crypto.randomUUID()];
+    const ctx = {};
+    let calls = 0;
+    const failure = Error("handler failed");
+    const handle = wrap("test:destroyed", function (evt, value) {
+      calls++;
+      assert.equal(this, ctx);
+      assert.equal(evt, destroyed);
+      if (!value) throw failure;
+      return value;
+    });
+    assert.equal(await handle.call(ctx, destroyed, ...args, 42), 42);
+    await assert.rejects(
+      handle.call(ctx, destroyed, ...args, 0),
+      (e) => e === failure,
+    );
+    assert.equal(calls, 2);
+  });
+}
+test("traceHandler dispatches once if UUID generation fails", async (t) => {
+  t.mock.method(crypto, "randomUUID", () => {
+    throw Error("UUID unavailable");
+  });
+  let calls = 0;
+  assert.equal(await traceHandler("test:uuid", () => ++calls)(event), 1);
 });
