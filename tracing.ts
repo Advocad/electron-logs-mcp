@@ -52,18 +52,32 @@ async function observe<T>(
   }
 }
 
+async function observeHandler<T>(
+  channel: string,
+  event: Sender,
+  run: () => T,
+  pairedId?: string,
+): Promise<Awaited<T>> {
+  let traceId: string;
+  let senderId: number;
+  try {
+    traceId = pairedId ?? crypto.randomUUID();
+    senderId = event.sender.id;
+  } catch {
+    // Only metadata collection may fail here. Never retry a failed handler.
+    return await run();
+  }
+  return observe(channel, traceId, "handler", run, senderId);
+}
+
 /** Main-only mode preserves the existing IPC argument list. */
 export function traceHandler<E extends Sender, A extends unknown[], R>(
   channel: string,
   handler: (event: E, ...args: A) => R,
 ) {
   return mark(function (this: unknown, event: E, ...args: A) {
-    return observe(
-      channel,
-      crypto.randomUUID(),
-      "handler",
-      () => handler.call(this, event, ...args),
-      event.sender.id,
+    return observeHandler(channel, event, () =>
+      handler.call(this, event, ...args),
     );
   });
 }
@@ -76,12 +90,11 @@ export function tracePairedHandler<E extends Sender, A extends unknown[], R>(
   return mark(function (this: unknown, event: E, traceId: string, ...args: A) {
     if (typeof traceId !== "string" || !tracePattern.test(traceId))
       throw new TypeError("Expected traceInvoke on a paired IPC channel");
-    return observe(
+    return observeHandler(
       channel,
-      traceId,
-      "handler",
+      event,
       () => handler.call(this, event, ...args),
-      event.sender.id,
+      traceId,
     );
   });
 }

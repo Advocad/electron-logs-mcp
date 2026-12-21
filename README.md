@@ -174,6 +174,8 @@ await import("./handlers.js");
 
 ### Trace preload calls automatically
 
+Enable Electron's `contextIsolation` for caller tracing. The collector accepts caller events only from an active, non-default Electron isolated context identified by CDP. The `PRELOAD_FILE` setting only labels logs. Main-process tracing works independently.
+
 In your sandboxed preload, bundle the SDK with your code before calling `ipcRenderer.invoke` or `ipcRenderer.send`. You can use either installer independently.
 
 ```js
