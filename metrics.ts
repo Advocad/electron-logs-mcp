@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { performanceMarker } from "./performance.ts";
-import { nearbyIpc } from "./ipc.ts";
+import { nearbyIpc, readOnlyAnnotations } from "./ipc.ts";
 
 const num = z.number().nonnegative(),
   int = num.int();
@@ -260,7 +260,7 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   ) {
     server.registerTool(
       name,
-      { description, inputSchema },
+      { description, inputSchema, annotations: readOnlyAnnotations },
       async (q: Query) => {
         const last = history.at(-1);
         const rows = last

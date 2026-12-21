@@ -202,7 +202,8 @@ function install(
     const original = methods[key];
     if (typeof original !== "function") return;
     const descriptor = Object.getOwnPropertyDescriptor(port, key);
-    const kind: Kind = key === "on" || key === "send" ? "send" : "invoke";
+    const subscription = ["on", "addListener", "prependListener"].includes(key);
+    const kind: Kind = subscription || key === "send" ? "send" : "invoke";
     function intercept(this: unknown, channel: string, ...args: any[]) {
       const run = () => original.call(this, channel, ...args);
       if (!active || this !== port || delegating) return run();
@@ -215,7 +216,7 @@ function install(
         typeof handler === "function" &&
         !(wrapped in handler) &&
         !(
-          key === "on" &&
+          subscription &&
           (handler.listener ||
             ["newListener", "removeListener"].includes(channel))
         )
@@ -227,7 +228,7 @@ function install(
           return observeAuto(channel, kind, dispatch, event);
         });
         // Node's EventEmitter uses .listener for listeners(), off() and removeListener(). Leave once wrappers untouched.
-        if (key === "on")
+        if (subscription)
           Object.defineProperty(listener, "listener", { value: handler });
         args[0] = listener;
       }
@@ -256,7 +257,7 @@ function install(
   }
   try {
     for (const key of main
-      ? ["handle", "handleOnce", "on"]
+      ? ["handle", "handleOnce", "on", "addListener", "prependListener"]
       : ["invoke", "send"])
       patch(key);
   } catch (error) {
