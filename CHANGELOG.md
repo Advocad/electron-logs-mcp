@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Add five read-only MCP tools for renderer request history, failures, slow requests, endpoint statistics and Chromium errors.
+- Group HTTP(S) requests using opaque path IDs or explicit route templates. Exclude headers, bodies and raw URLs from network history.
+- Report page subscription status and support disabling both Network and Log collection with `NETWORK_DIAGNOSTICS=0`.
+
 ## 0.3.1
 
 - Show bounded object and array previews in console logs and mask common credential fields.
