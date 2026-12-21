@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Show bounded object and array previews in console logs and mask common credential fields.
+- Include sanitized page titles and origin-only URLs in `get_status`.
+- Trace `ipcMain.addListener` and `prependListener` with the existing installer.
+- Keep pending IPC calls visible during heavy traffic while retaining space for recent results.
+- Return `more: false` for the latest log window and report remaining pages for forward reads.
+- Apply consistent read-only annotations to all 17 MCP tools.
+
 ## 0.3.0
 
 - Add opt-in main-process diagnostics through `electron-logs-mcp/performance`.

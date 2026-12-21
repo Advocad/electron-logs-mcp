@@ -8,7 +8,7 @@ For example, ask your client:
 
 For opt-in [IPC tracing](#ipc-tracing), add the tracing SDK to your development build. Inspect slow handlers, failed requests, one-way notifications and calls that are still waiting for a response.
 
-Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. The server exposes 17 read-only MCP tools.
+Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. The server exposes 17 read-only MCP tools. All tools declare read-only, non-destructive, closed-world hints. Client approval policies still apply.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.j
 Check your version with `node --version`. To start the server over stdio, run:
 
 ```sh
-npx -y electron-logs-mcp@0.3.0
+npx -y electron-logs-mcp@0.3.1
 ```
 
 The server waits for an MCP client on stdin. To have Codex start it automatically, add this configuration:
@@ -25,7 +25,7 @@ The server waits for an MCP client on stdin. To have Codex start it automaticall
 ```toml
 [mcp_servers.electron_logs]
 command = "npx"
-args = ["-y", "electron-logs-mcp@0.3.0"]
+args = ["-y", "electron-logs-mcp@0.3.1"]
 ```
 
 Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
@@ -35,7 +35,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch v0.3.0 https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.3.1 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -109,7 +109,7 @@ Restart your MCP client and call `get_status`. Check that the expected targets a
 
 ### `get_status`
 
-Returns discovery status, target IDs, WebSocket connection states, and the oldest and latest event sequence numbers. Use a target ID to narrow a query to one window or process.
+Returns discovery status, target IDs, WebSocket connection states, and the oldest and latest event sequence numbers. For page targets, `title` is a best-effort redacted label capped at 120 characters. `url` contains only the scheme, host and optional port for HTTP, HTTPS and app URLs. Other schemes and main-process metadata are omitted. Treat titles and hostnames as untrusted and potentially sensitive. Use a target ID to narrow a query to one window or process.
 
 ### `get_logs`
 
@@ -129,15 +129,15 @@ All arguments are optional. To retrieve the ten most recent preload warnings, pa
 | `limit` | Number of events to return, from 1 to 100. Defaults to 30. |
 | `after` | Return events with sequence numbers greater than this value |
 
-By default, the tool returns the latest matches in receipt order. To read from the beginning of the buffer, start with `after: 0` and pass the returned `cursor` as `after` on each subsequent call. Continue while `more` is true.
+By default, the tool returns the latest matches in receipt order with `more: false`. The flag means that newer matches remain after the returned cursor. To read from the beginning of the buffer, start with `after: 0` and pass the returned `cursor` as `after` on each subsequent call. Continue while `more` is true.
 
 The sequence counter resets when the server restarts. If `oldest > cursor + 1`, some events have already left the buffer.
 
 ## IPC tracing
 
-Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.3.0`. Keep tracing in development builds only.
+Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.3.1`. Keep tracing in development builds only.
 
-For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.3.0.tgz` inside your app. To launch the matching server from the installed archive:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.3.1.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]
@@ -154,7 +154,7 @@ import { installIpcTracing } from "electron-logs-mcp/tracing";
 const stopTracing = installIpcTracing(ipcMain);
 ```
 
-Your existing `ipcMain.handle`, `ipcMain.handleOnce` and `ipcMain.on` registrations stay unchanged. No preload changes are required. The installer temporarily replaces the public registration methods on that instance. It cannot reach handlers registered earlier or calls through previously saved method references. ESM evaluates static imports first. If another module registers handlers on import, load it with `await import("./handlers.js")` after installation.
+Your existing `ipcMain.handle`, `ipcMain.handleOnce`, `ipcMain.on`, `ipcMain.addListener` and `ipcMain.prependListener` registrations stay unchanged. No preload changes are required. The installer temporarily replaces the public registration methods on that instance. It cannot reach handlers registered earlier or calls through previously saved method references. ESM evaluates static imports first. If another module registers handlers on import, load it with `await import("./handlers.js")` after installation.
 
 For a development-only setup with a channel filter, use this **instead**:
 
@@ -194,7 +194,7 @@ The same `include`, `exclude` and stop semantics apply. Keep your existing conte
 | `ipcRenderer.invoke` | `invoke` | `caller` | Round trip until the promise settles |
 | `ipcMain.handle` or `handleOnce` | `invoke` | `handler` | Handler execution |
 | `ipcRenderer.send` | `send` | `caller` | Local dispatch only, without delivery confirmation |
-| `ipcMain.on` | `send` | `handler` | One listener invocation, including a returned promise |
+| `ipcMain.on`, `addListener`, `prependListener` | `send` | `handler` | One listener invocation, including a returned promise |
 
 **Counting calls** — Automatic tracing leaves arguments intact. The caller and handler have independent IDs. One invoke observed on both sides produces two records. Filter by `side` to count one side only. For exact correlation under concurrency, use the paired helpers below. They emit a single trace even when both automatic installers are active.
 
@@ -263,7 +263,7 @@ To try the demo, call `get_slow_ipc` with `{"channel":"demo:ping","minMs":100}`.
 
 ### What gets recorded
 
-The wrappers write metadata to `console.debug` using the reserved prefix `[electron-logs-mcp:ipc:1]`. The existing local debugger connections carry those events. The server keeps up to 3,000 traces separately from ordinary logs. Each trace can contain caller start, handler start, handler completion and caller completion. Dropped events, disabled debug output or late attachment can leave partial traces. If a caller start was observed, the call stays pending until the caller finishes unless a failure was recorded. For main-only calls the handler determines completion. No timers run inside the application to detect stalled calls.
+The wrappers write metadata to `console.debug` using the reserved prefix `[electron-logs-mcp:ipc:1]`. The existing local debugger connections carry those events. The server keeps up to 3,000 traces separately from ordinary logs. At capacity, it evicts older completed results first while protecting the most recent 100 completions. If pending calls fill the remaining space, the oldest pending call expires on overflow. Each trace can contain caller start, handler start, handler completion and caller completion. Dropped events, disabled debug output or late attachment can leave partial traces. If a caller start was observed, the call stays pending until the caller finishes unless a failure was recorded. For main-only calls the handler determines completion. No timers run inside the application to detect stalled calls.
 
 Arguments, response bodies and error text are excluded from trace records. Other application logs, including errors logged by Electron, may still contain sensitive information. Use static channel names of 1–128 characters containing only letters A–Z or a–z, digits, dot, underscore, colon, slash or hyphen. Keep secrets out of channel names. Treat telemetry as untrusted. Application code can emit fabricated events.
 
@@ -322,7 +322,7 @@ For a local exercise, set `DEMO_LOAD=1` when launching the demo. It blocks the m
 ## Scope and limitations
 
 - The server connects to matching Node and page targets on the configured local ports. It sends only `Runtime.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
-- The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. Object previews are abbreviated.
+- The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. The server formats CDP previews with up to eight properties per level, two levels and 120 characters per string. It masks common credential fields and never requests additional properties. If CDP omits a preview, only the description may be available.
 - Direct stdout writes, log files and persistent history are outside the scope of this release.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.
 - Redaction covers some common tokens, passwords, and cookies. It can miss sensitive data. Review logs before sharing them and treat instructions inside log messages as untrusted input.

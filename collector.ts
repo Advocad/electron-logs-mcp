@@ -45,6 +45,62 @@ type Entry = {
 export const logs: Entry[] = [];
 let seq = 0;
 const preload = process.env.PRELOAD_FILE || "preload.js";
+// CDP previews are untrusted snapshots. Never request live properties or invoke getters.
+function previewText(preview: any, array: boolean, depth = 0): string {
+  const props = preview.properties;
+  const parts: string[] = [];
+  for (const prop of props.slice(0, 8)) {
+    if (typeof prop?.name !== "string") continue;
+    const key = prop.name;
+    const name = key.slice(0, 64);
+    let value: string;
+    if (/password|secret|token|authorization|cookie|api[_-]?key/i.test(key)) {
+      value = "[redacted]";
+    } else if (Array.isArray(prop.valuePreview?.properties)) {
+      value =
+        depth === 0
+          ? previewText(
+              prop.valuePreview,
+              prop.valuePreview.subtype === "array",
+              depth + 1,
+            )
+          : "…";
+    } else {
+      const raw = clean(String(prop.value ?? prop.type ?? "…")).slice(0, 120);
+      value = prop.type === "string" ? JSON.stringify(raw) : raw;
+    }
+    parts.push(
+      array && key === String(parts.length) ? value : name + ": " + value,
+    );
+  }
+  if (preview.overflow || props.length > 8) parts.push("…");
+  return (array ? "[" : "{") + parts.join(", ") + (array ? "]" : "}");
+}
+function formatArgument(a: any) {
+  if (typeof a.value === "string") return a.value;
+  if (
+    Array.isArray(a.preview?.properties) &&
+    (a.preview.properties.length || a.preview.overflow)
+  )
+    return previewText(a.preview, (a.subtype ?? a.preview.subtype) === "array");
+  return a.description ?? a.unserializableValue ?? inspect(a.value);
+}
+
+export function logPage<T extends { seq: number }>(
+  matches: T[],
+  limit: number,
+  after: number | undefined,
+  latest: number,
+) {
+  const events =
+    after === undefined ? matches.slice(-limit) : matches.slice(0, limit);
+  return {
+    events,
+    more: after !== undefined && matches.length > events.length,
+    cursor: events.at(-1)?.seq ?? latest,
+  };
+}
+
 export function receiver(target: string, main: boolean) {
   const contexts = new Map<number, Source>();
   return ({ method, params: p }: any) => {
@@ -80,14 +136,7 @@ export function receiver(target: string, main: boolean) {
         : (contexts.get(id) ?? "unknown");
     const message = e
       ? (e.exception?.description ?? e.text)
-      : (p.args ?? [])
-          .slice(0, 20)
-          .map((a: any) =>
-            typeof a.value === "string"
-              ? a.value
-              : (a.description ?? a.unserializableValue ?? inspect(a.value)),
-          )
-          .join(" ");
+      : (p.args ?? []).slice(0, 20).map(formatArgument).join(" ");
     if (
       !e &&
       p.type === "debug" &&
@@ -119,14 +168,40 @@ export function receiver(target: string, main: boolean) {
   };
 }
 
-const connections = new Map<string, WebSocket>();
+function targetMetadata(t: { title?: unknown; url?: unknown }) {
+  const url = typeof t.url === "string" ? URL.parse(t.url) : null;
+  const title =
+    typeof t.title === "string"
+      ? clean(
+          t.title
+            .slice(0, 512)
+            .replace(/(?:file|data|blob):[\s\S]*/gi, "[url]")
+            .replace(/[a-z][\w+.-]*:\/\/\S+/gi, "[url]")
+            .replace(/(?:^|\s)(?:[A-Za-z]:[\\/]|\/)[\s\S]*/g, " [path]")
+            .replace(/\S+@\S+/g, "[email]")
+            .replace(/[\u0000-\u001f]/g, " "),
+        ).slice(0, 120)
+      : undefined;
+  return {
+    title,
+    url:
+      url && ["http:", "https:", "app:"].includes(url.protocol) && url.host
+        ? url.protocol + "//" + url.host
+        : undefined,
+  };
+}
+const connections = new Map<
+  string,
+  { socket: WebSocket; metadata: ReturnType<typeof targetMetadata> }
+>();
 const health: Record<string, string> = {};
 export function status() {
   return {
     health,
     targets: [...connections].map(([id, s]) => ({
       id,
-      open: s.readyState === 1,
+      open: s.socket.readyState === 1,
+      ...s.metadata,
     })),
     oldest: logs[0]?.seq,
     latest: seq,
@@ -166,7 +241,12 @@ async function discover(main: boolean) {
       )
         continue;
       const key = kind + "/" + t.id;
-      if (connections.has(key)) {
+      const metadata = main
+        ? { title: undefined, url: undefined }
+        : targetMetadata(t);
+      const existing = connections.get(key);
+      if (existing) {
+        existing.metadata = metadata;
         health[kind] = "discovered";
         continue;
       }
@@ -177,7 +257,7 @@ async function discover(main: boolean) {
         continue;
       }
       health[kind] = "discovered";
-      connections.set(key, ws);
+      connections.set(key, { socket: ws, metadata });
       const receive = receiver(key, main);
       const timer = setTimeout(() => ws.close(), 4000);
       ws.onopen = () =>

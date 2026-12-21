@@ -52,6 +52,11 @@ test("MCP stdio + optional live Electron demo", async () => {
       }),
     );
     assert.equal(client.getServerVersion()?.version, pkg.version);
+    for (const tool of (await client.listTools()).tools) {
+      assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+      assert.equal(tool.annotations?.destructiveHint, false, tool.name);
+      assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+    }
     const call = async (name, args = {}) =>
       JSON.parse(
         (await client.callTool({ name, arguments: args })).content[0].text,
@@ -237,6 +242,8 @@ test("redacts whole quoted values, including escaped and incomplete strings", ()
 test("discovery skips broken targets and retains the loopback restriction", async (t) => {
   const { watch, status } = await import("./collector.ts");
   const sockets = [];
+  let title = "Call token=private";
+  let pageUrl = "https://user:pass@example.org/private?token=value#data";
   t.mock.method(globalThis, "setTimeout", () => ({ unref() {} }));
   const original = globalThis.WebSocket;
   t.after(() => {
@@ -263,7 +270,13 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
           id: "reject",
           webSocketDebuggerUrl: "ws://" + base + "/reject",
         },
-        { type, id: "valid", webSocketDebuggerUrl: "ws://" + base + "/valid" },
+        {
+          type,
+          id: "valid",
+          title,
+          url: pageUrl,
+          webSocketDebuggerUrl: "ws://" + base + "/valid",
+        },
         null,
       ],
     };
@@ -277,6 +290,104 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
   process.env.RENDERER_PORT = "9222";
   await watch();
   assert.deepEqual(status().health, { main: "discovered", page: "discovered" });
+  const page = () => status().targets.find((t) => t.id === "page/valid");
+  assert.equal(page().url, "https://example.org");
+  assert.equal(page().title, "Call token=[redacted]");
+  title = "Stats";
+  await watch();
+  assert.equal(page().title, "Stats");
+  assert.equal(
+    status().targets.find((t) => t.id === "main/valid").title,
+    undefined,
+  );
+  title = "Call test@example.org file:///Users/local/Private Notes.txt";
+  pageUrl = "file:///Users/local/Private%20Notes.txt";
+  await watch();
+  assert.equal(page().url, undefined);
+  assert.equal(page().title, "Call [email] [url]");
+  title = "Stats".repeat(90);
+  pageUrl = "app://scom/window?user=private";
+  await watch();
+  assert.equal(page().url, "app://scom");
+  assert.equal(page().title.length, 120);
   assert.equal(sockets.length, 2);
   assert(sockets.every((url) => url.endsWith("/valid")));
+});
+
+test("CDP previews preserve useful fields and redact before formatting", () => {
+  const receive = receiver("page/preview", false);
+  const show = (...args) => {
+    receive({
+      method: "Runtime.consoleAPICalled",
+      params: { type: "log", args },
+    });
+    return logs.at(-1).message;
+  };
+  const secret = {
+    name: "access_token",
+    type: "string",
+    value: "private phrase",
+  };
+  const preview = {
+    properties: [
+      { name: "status", type: "number", value: "401" },
+      { name: "retry", type: "boolean", value: "true" },
+      secret,
+      {
+        name: "details",
+        type: "object",
+        valuePreview: { properties: [secret] },
+      },
+    ],
+  };
+  const text = show({ value: "auth" }, { description: "Object", preview });
+  assert.match(text, /auth .*status: 401.*retry: true/);
+  assert.match(text, /redacted/);
+  assert.doesNotMatch(text, /private|phrase/);
+  assert.equal(
+    show({
+      description: "Array(3)",
+      subtype: "array",
+      preview: {
+        overflow: true,
+        properties: [{ name: "0", type: "string", value: "first" }],
+      },
+    }),
+    '["first", …]',
+  );
+  assert.equal(show({ description: "Object" }), "Object");
+  const long = {
+    properties: Array.from({ length: 15 }, (_, i) => ({
+      name: "key" + i,
+      type: "string",
+      value: "public",
+    })),
+  };
+  assert.doesNotMatch(show({ preview: long }), /key10/);
+  assert.match(show({ preview: long }), /…/);
+});
+
+test("latest log window differs from forward pagination", async () => {
+  const { logPage } = await import("./collector.ts");
+  const rows = [2, 4, 8].map((seq) => ({ seq }));
+  assert.deepEqual(logPage(rows, 2, undefined, 10), {
+    events: rows.slice(1),
+    cursor: 8,
+    more: false,
+  });
+  assert.deepEqual(logPage(rows, 2, 0, 10), {
+    events: rows.slice(0, 2),
+    cursor: 4,
+    more: true,
+  });
+  assert.deepEqual(logPage(rows.slice(2), 2, 4, 10), {
+    events: rows.slice(2),
+    cursor: 8,
+    more: false,
+  });
+  assert.deepEqual(logPage([], 2, 8, 10), {
+    events: [],
+    cursor: 10,
+    more: false,
+  });
 });

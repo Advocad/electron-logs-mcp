@@ -15,9 +15,9 @@ import {
   tracePairedHandler,
 } from "./tracing.ts";
 
-async function setup(t) {
+async function setup(t, register = registerIpcTools) {
   const server = new McpServer({ name: "test", version: "1" });
-  registerIpcTools(server);
+  register(server);
   const client = new Client({ name: "test", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
@@ -167,7 +167,9 @@ test("reject malformed, spoofed or extraneous fields and measure exact threshold
   );
 });
 test("bounded store evicts old calls and keeps pending calls separate", async (t) => {
-  const call = await setup(t);
+  const { consumeIpc, registerIpcTools: register } =
+    await import("./ipc.ts?saturation");
+  const call = await setup(t, register);
   const first = crypto.randomUUID();
   for (let i = 0; i < 3001; i++)
     consumeIpc(
@@ -187,6 +189,31 @@ test("bounded store evicts old calls and keeps pending calls separate", async (t
     .channels[0];
   assert.equal(stats.pending, 3000);
   assert.equal(stats.handler, null);
+  for (let i = 0; i < 110; i++) {
+    const traceId = crypto.randomUUID();
+    for (const phase of ["start", "ok"]) {
+      consumeIpc(
+        marker +
+          JSON.stringify({
+            traceId,
+            side: "caller",
+            channel: "recovered",
+            time: 4000 + i,
+            phase,
+            ...(phase === "ok" ? { durationMs: 1 } : {}),
+          }),
+        "page",
+        false,
+      );
+    }
+  }
+  const recovered = await call("get_ipc_history", {
+    channel: "recovered",
+    limit: 100,
+  });
+  assert.equal(recovered.traces.length, 100);
+  assert.equal(recovered.traces.at(-1).time, 4010);
+  assert.equal((await call("get_ipc_history", {})).total, 3000);
   assert.equal(
     (await call("get_slow_ipc", { channel: "buffer", minMs: 0 })).total,
     0,
@@ -571,4 +598,75 @@ test("traceHandler dispatches once if UUID generation fails", async (t) => {
   });
   let calls = 0;
   assert.equal(await traceHandler("test:uuid", () => ++calls)(event), 1);
+});
+
+test("addListener and prependListener preserve order, identity and teardown", (t) => {
+  const main = Object.assign(new EventEmitter(), {
+    handle() {},
+    handleOnce() {},
+  });
+  const frames = capture(t);
+  const stop = installIpcTracing(main);
+  const seen = [];
+  function last() {
+    assert.equal(this, main);
+    seen.push("last");
+  }
+  function first() {
+    seen.push("first");
+  }
+  assert.equal(main.addListener("notify", last), main);
+  main.prependListener("notify", first);
+  assert.deepEqual(main.listeners("notify"), [first, last]);
+  main.prependOnceListener("notify", () => seen.push("once"));
+  main.emit("notify", event);
+  main.off("notify", first);
+  main.emit("notify", event);
+  assert.deepEqual(seen, ["once", "first", "last", "last"]);
+  stop();
+  main.emit("notify", event);
+  assert.equal(frames.length, 6);
+  assert(
+    frames.every((x) => JSON.parse(x.slice(marker.length)).kind === "send"),
+  );
+  assert.equal(main.addListener, EventEmitter.prototype.addListener);
+  assert.equal(main.prependListener, EventEmitter.prototype.prependListener);
+});
+
+test("completed traffic cannot evict a waiting caller with a finished handler", async (t) => {
+  const { consumeIpc, registerIpcTools: register } =
+    await import("./ipc.ts?rotation");
+  const call = await setup(t, register);
+  const channel = "retention:test";
+  const now = Date.now() - 10000;
+  const send = (traceId, side, phase) =>
+    consumeIpc(
+      marker +
+        JSON.stringify({
+          channel,
+          traceId,
+          side,
+          phase,
+          time: now,
+          ...(side === "handler" ? { senderId: 1 } : {}),
+          ...(phase === "start" ? {} : { durationMs: 1 }),
+        }),
+      side,
+      side === "handler",
+    );
+  const waiting = crypto.randomUUID();
+  send(waiting, "caller", "start");
+  send(waiting, "handler", "ok");
+  for (let i = 0; i < 3100; i++) {
+    const id = crypto.randomUUID();
+    send(id, "handler", "start");
+    send(id, "handler", "ok");
+  }
+  assert.deepEqual(
+    (await call("get_hung_ipc", { channel })).traces.map((x) => x.traceId),
+    [waiting],
+  );
+  assert((await call("get_ipc_history", { channel })).total <= 3000);
+  send(waiting, "caller", "ok");
+  assert.equal((await call("get_hung_ipc", { channel })).total, 0);
 });
