@@ -8,7 +8,7 @@ For example, ask your client:
 
 For opt-in [IPC tracing](#ipc-tracing), add the tracing SDK to your development build. Inspect slow handlers, failed requests, one-way notifications and calls that are still waiting for a response.
 
-Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. The server exposes 17 read-only MCP tools. All tools declare read-only, non-destructive, closed-world hints. Client approval policies still apply.
+Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. Use [network diagnostics](#network-diagnostics) to find failing or slow HTTP requests and browser errors. The server exposes 22 read-only MCP tools. All tools declare read-only, non-destructive, closed-world hints. Client approval policies still apply.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.j
 Check your version with `node --version`. To start the server over stdio, run:
 
 ```sh
-npx -y electron-logs-mcp@0.3.1
+npx -y electron-logs-mcp@0.4.0
 ```
 
 The server waits for an MCP client on stdin. To have Codex start it automatically, add this configuration:
@@ -25,7 +25,7 @@ The server waits for an MCP client on stdin. To have Codex start it automaticall
 ```toml
 [mcp_servers.electron_logs]
 command = "npx"
-args = ["-y", "electron-logs-mcp@0.3.1"]
+args = ["-y", "electron-logs-mcp@0.4.0"]
 ```
 
 Start your [Electron application](#connect-your-application) with debugging enabled, then ask the client to call `get_status`.
@@ -35,7 +35,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch v0.3.1 https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.4.0 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -133,11 +133,42 @@ By default, the tool returns the latest matches in receipt order with `more: fal
 
 The sequence counter resets when the server restarts. If `oldest > cursor + 1`, some events have already left the buffer.
 
+## Network diagnostics
+
+Connect the renderer debugger, call `get_status` and check that the page lists `network: "enabled"` and `browserLog: "enabled"`. Reproduce the problem after connecting. These five tools work without installing the Electron SDK. Set `NETWORK_DIAGNOSTICS=0` on the MCP server to disable both page subscriptions. Main-process Node HTTP clients, workers and WebSocket frames are outside this scope.
+
+> Which requests failed when I opened Call? Compare the slowest requests with the p95 for each API route and check for CSP or CORS errors in the same window.
+
+| Tool | Result |
+| --- | --- |
+| `get_network_requests` | HTTP and HTTPS attempts in reverse start order. Redirects create separate rows. |
+| `get_failed_requests` | HTTP 4xx/5xx responses and network failures, excluding cancellations. |
+| `get_slow_requests` | Finished attempts including failures and redirects, slowest first. Set `minMs` (default 1000). |
+| `get_network_stats` | Counts, recorded encoded bytes, mean, nearest-rank p95 and maximum duration by method, origin and route. |
+| `get_browser_errors` | Chromium warnings and errors with source, level, inferred category and a request ID when available. |
+
+All tools accept `target`, `origin`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For stats the limit applies to groups after aggregation. The first four also accept `method`, `route`, `type` (e.g. Fetch or XHR), HTTP `status` and `state` (pending, finished, failed, canceled, redirected or interrupted). For browser errors use `level`, `source` or `category` (csp, cors, mixed-content, resource, deprecation or browser). Categories are best-effort. An error and a failed request may describe the same incident.
+
+### Route privacy
+
+Requests retain the origin, which can include a sensitive hostname. By default each path gets a process-local opaque label. To group dynamic paths by API, set an explicit comma-separated list of safe templates in the MCP server environment. First matching template wins. Each colon-prefixed segment matches one nonempty path segment.
+
+```toml
+[mcp_servers.electron_logs.env]
+NETWORK_ROUTES = "/api/users/:id,/api/calls/:id/join,/health"
+```
+
+For example, call `get_network_stats` with `{"route":"/api/users/:id","method":"GET"}` or `get_failed_requests` with `{"status":503}`. Only put public labels in the templates. The network store excludes raw URLs, query strings, credentials, headers, bodies and raw browser log text. CDP can still deliver sensitive data to the collector. Ordinary console logs are separate and use best-effort redaction.
+
+The in-memory history holds 3,000 attempts and 1,000 browser issues across pages. A disconnect marks unfinished requests as interrupted. Durations use monotonic CDP timestamps and cover the full observed attempt, including transfer time. Statistics include canceled attempts with known duration. Missing durations are excluded and missing byte counts contribute zero. A missing request start or eviction can leave gaps.
+
+Run `npm run test:browser` with Google Chrome installed. Set `CHROME_BIN` to an executable path if `google-chrome` is unavailable. The test uses an isolated profile and a local HTTP server.
+
 ## IPC tracing
 
-Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.3.1`. Keep tracing in development builds only.
+Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.4.0`. Keep tracing in development builds only.
 
-For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.3.1.tgz` inside your app. To launch the matching server from the installed archive:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.4.0.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]
@@ -321,7 +352,7 @@ For a local exercise, set `DEMO_LOAD=1` when launching the demo. It blocks the m
 
 ## Scope and limitations
 
-- The server connects to matching Node and page targets on the configured local ports. It sends only `Runtime.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
+- The server connects to matching Node and page targets on the configured local ports. It sends `Runtime.enable` and, for pages with network diagnostics enabled, `Network.enable` and `Log.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
 - The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. The server formats CDP previews with up to eight properties per level, two levels and 120 characters per string. It masks common credential fields and never requests additional properties. If CDP omits a preview, only the description may be available.
 - Direct stdout writes, log files and persistent history are outside the scope of this release.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.

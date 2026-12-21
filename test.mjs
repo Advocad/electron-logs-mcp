@@ -5,6 +5,13 @@ import { receiver, logs, clean } from "./collector.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+const networkTools = [
+  "get_network_requests",
+  "get_failed_requests",
+  "get_slow_requests",
+  "get_network_stats",
+  "get_browser_errors",
+];
 const diagnostics = [
   "get_processes",
   "get_performance",
@@ -74,9 +81,14 @@ test("MCP stdio + optional live Electron demo", async () => {
         "get_trace",
         "get_ipc_stats",
         ...diagnostics,
+        ...networkTools,
       ].sort(),
     );
     if (!process.env.LIVE) {
+      for (const tool of networkTools) {
+        const data = await call(tool);
+        assert.equal(data.total ?? data.count, 0, tool);
+      }
       for (const tool of diagnostics)
         assert.equal((await call(tool)).status, "no_data");
       assert.deepEqual((await call("get_logs")).events, []);
@@ -242,6 +254,7 @@ test("redacts whole quoted values, including escaped and incomplete strings", ()
 test("discovery skips broken targets and retains the loopback restriction", async (t) => {
   const { watch, status } = await import("./collector.ts");
   const sockets = [];
+  const commands = new Map();
   let title = "Call token=private";
   let pageUrl = "https://user:pass@example.org/private?token=value#data";
   t.mock.method(globalThis, "setTimeout", () => ({ unref() {} }));
@@ -253,6 +266,9 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
     constructor(url) {
       if (url.pathname === "/reject") throw Error("socket creation failed");
       sockets.push(url.href);
+      commands.set(url.port, this);
+      this.sent = [];
+      this.send = (raw) => this.sent.push(JSON.parse(raw).method);
       this.readyState = 1;
     }
   };
@@ -312,6 +328,30 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
   assert.equal(page().title.length, 120);
   assert.equal(sockets.length, 2);
   assert(sockets.every((url) => url.endsWith("/valid")));
+  const node = commands.get("9229");
+  const renderer = commands.get("9222");
+  node.onopen();
+  renderer.onopen();
+  assert.deepEqual(node.sent, ["Runtime.enable"]);
+  if (process.env.NETWORK_DIAGNOSTICS === "0") {
+    assert.deepEqual(renderer.sent, ["Runtime.enable"]);
+    assert.equal(page().network, "disabled");
+  } else {
+    assert.deepEqual(renderer.sent, [
+      "Runtime.enable",
+      "Network.enable",
+      "Log.enable",
+    ]);
+    renderer.onmessage({ data: JSON.stringify({ id: 2, result: {} }) });
+    renderer.onmessage({
+      data: JSON.stringify({ id: 3, error: { message: "unsupported" } }),
+    });
+    assert.equal(page().network, "enabled");
+    assert.equal(page().browserLog, "unavailable");
+    assert.equal(page().open, true);
+  }
+  renderer.onclose();
+  node.onclose();
 });
 
 test("CDP previews preserve useful fields and redact before formatting", () => {

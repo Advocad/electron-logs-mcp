@@ -1,3 +1,4 @@
+import { network } from "./network.ts";
 import { consumePerformance } from "./metrics.ts";
 import { marker } from "./tracing.ts";
 import { consumeIpc } from "./ipc.ts";
@@ -101,11 +102,20 @@ export function logPage<T extends { seq: number }>(
   };
 }
 
+const networkEnabled = process.env.NETWORK_DIAGNOSTICS !== "0";
 export function receiver(target: string, main: boolean) {
   const contexts = new Map<number, Source>();
   return ({ method, params: p }: any) => {
     if (method === "Runtime.executionContextsCleared") contexts.clear();
     if (!p) return;
+    if (
+      !main &&
+      networkEnabled &&
+      (method?.startsWith("Network.") || method === "Log.entryAdded")
+    ) {
+      network.consume(target, method, p);
+      return;
+    }
     if (method === "Runtime.executionContextDestroyed")
       contexts.delete(p.executionContextId);
     if (method === "Runtime.executionContextCreated") {
@@ -190,9 +200,15 @@ function targetMetadata(t: { title?: unknown; url?: unknown }) {
         : undefined,
   };
 }
+type DomainState = "connecting" | "enabled" | "unavailable" | "disabled";
+type Diagnostics = { network: DomainState; browserLog: DomainState };
 const connections = new Map<
   string,
-  { socket: WebSocket; metadata: ReturnType<typeof targetMetadata> }
+  {
+    socket: WebSocket;
+    diagnostics?: Diagnostics;
+    metadata: ReturnType<typeof targetMetadata>;
+  }
 >();
 const health: Record<string, string> = {};
 export function status() {
@@ -202,6 +218,7 @@ export function status() {
       id,
       open: s.socket.readyState === 1,
       ...s.metadata,
+      ...s.diagnostics,
     })),
     oldest: logs[0]?.seq,
     latest: seq,
@@ -257,11 +274,26 @@ async function discover(main: boolean) {
         continue;
       }
       health[kind] = "discovered";
-      connections.set(key, { socket: ws, metadata });
+      const initial = networkEnabled ? "connecting" : "disabled";
+      const diagnostics: Diagnostics | undefined = main
+        ? undefined
+        : { network: initial, browserLog: initial };
+      connections.set(key, { socket: ws, metadata, diagnostics });
       const receive = receiver(key, main);
       const timer = setTimeout(() => ws.close(), 4000);
-      ws.onopen = () =>
+      ws.onopen = () => {
         ws.send(JSON.stringify({ id: 1, method: "Runtime.enable" }));
+        if (diagnostics && networkEnabled) {
+          ws.send(
+            JSON.stringify({
+              id: 2,
+              method: "Network.enable",
+              params: { maxPostDataSize: 0 },
+            }),
+          );
+          ws.send(JSON.stringify({ id: 3, method: "Log.enable" }));
+        }
+      };
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(String(event.data));
@@ -269,6 +301,10 @@ async function discover(main: boolean) {
             clearTimeout(timer);
             if (data.error) ws.close();
           }
+          if (diagnostics && networkEnabled && (data.id === 2 || data.id === 3))
+            diagnostics[data.id === 2 ? "network" : "browserLog"] = data.error
+              ? "unavailable"
+              : "enabled";
           receive(data);
         } catch {
           /* ignore malformed messages */
@@ -277,6 +313,7 @@ async function discover(main: boolean) {
       ws.onerror = () => ws.close();
       ws.onclose = () => {
         clearTimeout(timer);
+        if (!main) network.disconnect(key);
         connections.delete(key);
       };
     }
