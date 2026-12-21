@@ -7,8 +7,6 @@
 - Compare memory minima per process lifetime and correlate incidents with nearby log and IPC references.
 - Add a bounded load simulation to the two-window demo. Keep the existing nine tools and Node.js 22.24.0 minimum.
 
-## 0.2.1
-
 - Mask complete quoted credentials, including spaces and escaped quotes.
 - Accept caller IPC telemetry only from active Electron isolated contexts.
 - Run manual IPC handlers even when sender metadata or trace ID generation fails.
