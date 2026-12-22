@@ -39,7 +39,8 @@ jobs:
           mkdir consumer
           npm install --prefix consumer --engine-strict --ignore-scripts --no-audit --no-fund ./electron-logs-mcp-*.tgz
           SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm test
-      - name: Test five network tools and heap snapshots against a local Chromium page
+          HEAP_DIAGNOSTICS=1 SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm run test:routing
+      - name: Test all five network and five memory tools against a local Chromium page
         if: runner.os == 'Linux'
         run: SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm run test:browser
       - name: Test two Electron windows and all three log sources

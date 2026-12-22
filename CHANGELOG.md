@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0
 
 - Add opt-in V8 heap capture and comparison by node type for local main and page targets. Keep up to eight in-memory summaries and reject comparisons across target sessions.
+- Add `get_detached_dom_nodes` and `get_event_listeners` for live renderer inspection. Return bounded metadata without DOM text or handler code.
+- Rank V8 node types with positive count and size changes using `get_memory_leak_suspects`. Distinguish repeated increases from net growth.
+- Keep 22 tools by default. Set `HEAP_DIAGNOSTICS=1` to enable all 27. Heap capture can pause the target and trigger garbage collection.
+- Exercise all five memory tools on a local Chromium page and compare real Node Inspector snapshots in tests.
 
 ## 0.4.1
 

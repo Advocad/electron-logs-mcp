@@ -8,7 +8,7 @@
     "start": "node server.ts",
     "check": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test test.mjs ipc.test.mjs performance.test.mjs network.test.mjs heap.test.mjs",
+    "test": "node --test test.mjs ipc.test.mjs performance.test.mjs network.test.mjs heap.test.mjs dom.test.mjs",
     "test:browser": "node --test browser.test.mjs",
     "prepack": "npm run build",
     "demo:build": "esbuild demo/main.cjs demo/preload.cjs --bundle --platform=node --external:electron --outdir=demo/build --out-extension:.js=.cjs",
@@ -23,8 +23,8 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
-  "version": "0.5.0-dev.0",
-  "description": "Read Electron logs, trace IPC and diagnose network requests, CPU, memory and event loop delays with a local MCP server.",
+  "version": "0.5.0",
+  "description": "Inspect Electron logs, IPC, network requests, CPU, V8 heap growth, detached DOM nodes and event listeners with a local MCP server.",
   "license": "MIT",
   "author": "Advocad",
   "repository": {
@@ -47,6 +47,7 @@
     "dist/server.js",
     "dist/collector.js",
     "dist/heap.js",
+    "dist/dom.js",
     "dist/tracing.js",
     "dist/tracing.d.ts",
     "dist/ipc.js",

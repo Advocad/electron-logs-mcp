@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 test(
-  "packaged MCP client observes HTTP, CSP and V8 heap summaries from an isolated Chromium page",
+  "packaged MCP client checks network and all five memory tools from an isolated Chromium page",
   { timeout: 45000 },
   async (t) => {
     const http = createServer((req, res) => {
@@ -22,6 +22,19 @@ test(
           "default-src 'self'; img-src 'none'; script-src 'unsafe-inline'",
         );
         res.end(`<!doctype html><title>Network demo</title><script>
+      document.addEventListener("DOMContentLoaded",()=>{
+        const detached=document.createElement("section");
+        detached.textContent="PRIVATE";
+        document.body.append(detached);
+        detached.remove();
+        window.kept=[detached];
+        for(let i=0;i<3;i++){
+          const button=document.createElement("button");
+          button.addEventListener("click",()=>window.kept.length);
+          document.body.append(button);
+        }
+        document.addEventListener("PRIVATE",()=>{});
+      });
       setInterval(()=>{
         fetch('/orders/PRIVATE?auth=PRIVATE',{method:"POST",headers:{Authorization:"Bearer PRIVATE"},body:"PRIVATE"});
         fetch('/missing');
@@ -148,6 +161,22 @@ test(
     );
     assert(page);
     const before = await call("take_heap_snapshot", { target: page.id });
+    const detached = await call("get_detached_dom_nodes", {
+      target: page.id,
+      limit: 100,
+    });
+    assert(
+      detached.trees.some(
+        (tree) => tree.root === "SECTION" && tree.retained >= 1,
+      ),
+    );
+    const listeners = await call("get_event_listeners", { target: page.id });
+    assert(
+      listeners.groups.some(
+        (group) => group.type === "click" && group.count >= 3,
+      ),
+    );
+    assert(listeners.renderer.jsEventListeners >= 3);
     const after = await call("take_heap_snapshot", { target: page.id });
     assert(before.count > 0 && after.shallowBytes > 0);
     const { delta } = await call("compare_heap_snapshots", {
@@ -155,5 +184,17 @@ test(
       after: after.snapshotId,
     });
     assert.equal(delta.count, after.count - before.count);
+    const report = await call("get_memory_leak_suspects", {
+      before: before.snapshotId,
+      after: after.snapshotId,
+    });
+    assert.equal(report.samples, 2);
+    t.diagnostic(
+      JSON.stringify({
+        retainedNodes: detached.retainedNodes,
+        documentListeners: listeners.documentListeners,
+        samples: report.samples,
+      }),
+    );
   },
 );

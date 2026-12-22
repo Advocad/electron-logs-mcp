@@ -15,7 +15,7 @@ import {
   sources,
 } from "./collector.ts";
 
-const server = new McpServer({ name: "electron-logs", version: "0.5.0-dev.0" });
+const server = new McpServer({ name: "electron-logs", version: "0.5.0" });
 const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
 });

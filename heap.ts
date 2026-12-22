@@ -1,3 +1,4 @@
+import { registerDomTools } from "./dom.ts";
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -197,6 +198,7 @@ export function registerHeapTools(
   lookup: (target: string) => Target | undefined,
   capture: Capture = captureHeap,
 ) {
+  registerDomTools(server, lookup);
   const history = new Map<
     string,
     { session: object; time: number; summary: Summary }
@@ -256,35 +258,110 @@ export function registerHeapTools(
       }
     },
   );
+  const pair = {
+    before: z.uuid().describe("Earlier snapshotId from take_heap_snapshot."),
+    after: z.uuid().describe("Later snapshotId from the same target session."),
+  };
+  function select(before: string, after: string) {
+    const a = history.get(before),
+      b = history.get(after);
+    if (!a || !b) return "snapshot_not_found";
+    if (a.session !== b.session) return "session_mismatch";
+    const ids = [...history.keys()];
+    const start = ids.indexOf(before),
+      end = ids.indexOf(after);
+    if (start >= end) return "invalid_order";
+    const samples = [...history.values()]
+      .slice(start, end + 1)
+      .filter((x) => x.session === a.session)
+      .map((x) => x.summary);
+    return {
+      from: a.time,
+      to: b.time,
+      samples,
+      delta: compare(a.summary, b.summary),
+    };
+  }
   server.registerTool(
     "compare_heap_snapshots",
     {
       description:
         "Compare two saved summaries in capture order from one target session. Positive deltas indicate more nodes or shallow bytes, not retained size or proof of a leak.",
-      inputSchema: {
-        before: z
-          .uuid()
-          .describe("Earlier snapshotId from take_heap_snapshot."),
-        after: z
-          .uuid()
-          .describe("Later snapshotId from the same target session."),
-      },
+      inputSchema: pair,
       annotations: readOnlyAnnotations,
     },
     async ({ before, after }) => {
-      const a = history.get(before),
-        b = history.get(after);
-      if (!a || !b) return fail("snapshot_not_found");
-      if (a.session !== b.session) return fail("session_mismatch");
-      const ids = [...history.keys()];
-      if (ids.indexOf(before) >= ids.indexOf(after))
-        return fail("invalid_order");
+      const range = select(before, after);
+      if (typeof range === "string") return fail(range);
+      const { from, to, delta } = range;
+      return reply({ before, after, from, to, delta });
+    },
+  );
+  server.registerTool(
+    "get_memory_leak_suspects",
+    {
+      description:
+        "Rank V8 types growing in both count and shallow bytes between saved snapshots. Checks intermediate samples for repeated growth. No new capture, retaining paths or proof of a leak.",
+      annotations: readOnlyAnnotations,
+      inputSchema: {
+        ...pair,
+        minBytes: z
+          .number()
+          .int()
+          .positive()
+          .default(1)
+          .describe(
+            "Minimum net increase in shallow bytes per type, inclusive.",
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(16)
+          .default(5)
+          .describe("Maximum candidates ranked by net byte growth."),
+      },
+    },
+    async ({ before, after, minBytes, limit }) => {
+      const range = select(before, after);
+      if (typeof range === "string") return fail(range);
+      const { samples, delta, from, to } = range;
+      const candidates = delta.groups
+        .filter((g) => g.count > 0 && g.shallowBytes >= minBytes)
+        .map((g) => {
+          const series = samples.map((s) => {
+            const row = s.groups.find((r) => r.type === g.type);
+            return {
+              count: row?.count ?? 0,
+              shallowBytes: row?.shallowBytes ?? 0,
+            };
+          });
+          const repeated =
+            series.length >= 3 &&
+            series.every(
+              (v, i) =>
+                !i ||
+                (v.count > series[i - 1].count &&
+                  v.shallowBytes > series[i - 1].shallowBytes),
+            );
+          return {
+            type: g.type,
+            countDelta: g.count,
+            shallowBytesDelta: g.shallowBytes,
+            trend: repeated ? "repeated_growth" : "net_growth",
+            series,
+          };
+        });
       return reply({
         before,
         after,
-        from: a.time,
-        to: b.time,
-        delta: compare(a.summary, b.summary),
+        from,
+        to,
+        samples: samples.length,
+        total: candidates.length,
+        suspects: candidates.slice(0, limit),
+        caveat:
+          "Growth can include normal caches. Reproduce after warm-up and inspect retaining paths before diagnosing a leak.",
       });
     },
   );

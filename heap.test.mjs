@@ -141,11 +141,13 @@ test(
       }),
     );
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 24);
-    for (const tool of tools.filter((x) => x.name.includes("heap_snapshot"))) {
+    assert.equal(tools.length, 27);
+    for (const tool of tools.filter((x) =>
+      /heap_snapshot|leak_suspects|detached_dom|event_listeners/.test(x.name),
+    )) {
       assert.equal(
         tool.annotations.readOnlyHint,
-        tool.name === "compare_heap_snapshots",
+        tool.name !== "take_heap_snapshot",
       );
       for (const field of Object.values(tool.inputSchema.properties))
         assert(field.description);
@@ -171,6 +173,19 @@ test(
       before: before.snapshotId,
       after: after.snapshotId,
     });
+    const report = await call("get_memory_leak_suspects", {
+      before: before.snapshotId,
+      after: after.snapshotId,
+      minBytes: 100000,
+    });
+    assert(
+      report.suspects.some(
+        (r) =>
+          r.type === "object" &&
+          r.countDelta >= 19000 &&
+          r.trend === "net_growth",
+      ),
+    );
     const objects = delta.groups.find((g) => g.type === "object");
     assert(objects.count >= 19000);
     assert.equal(delta.shallowBytes, after.shallowBytes - before.shallowBytes);
@@ -181,3 +196,71 @@ test(
     t.diagnostic(JSON.stringify({ objects, totalDelta: delta.shallowBytes }));
   },
 );
+
+test("Suspects separate net and repeated growth, ignore other sessions and enforce byte thresholds", async (t) => {
+  const server = new McpServer({ name: "test", version: "1" });
+  const client = new Client({ name: "test", version: "1" });
+  const sessions = { "main/a": {}, "main/b": {} };
+  let count = 0;
+  registerHeapTools(
+    server,
+    (target) => ({ session: sessions[target], url: target }),
+    async (url) => {
+      const i = url === "main/a" ? ++count : 99;
+      const groups = [
+        { type: "array", count: i, shallowBytes: i * 100 },
+        {
+          type: "object",
+          count: Math.min(i, 2),
+          shallowBytes: Math.min(i, 2) * 80,
+        },
+        { type: "closure", count: 3, shallowBytes: i * 300 },
+        { type: "string", count: 100 - i, shallowBytes: 200 - i },
+      ];
+      return {
+        count: groups.reduce((n, g) => n + g.count, 0),
+        shallowBytes: groups.reduce((n, g) => n + g.shallowBytes, 0),
+        groups,
+      };
+    },
+  );
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  await client.connect(b);
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  const call = async (name, args) =>
+    JSON.parse(
+      (await client.callTool({ name, arguments: args })).content[0].text,
+    );
+  const take = async (target = "main/a") =>
+    (await call("take_heap_snapshot", { target })).snapshotId;
+  const before = await take();
+  const foreign = await take("main/b");
+  await take();
+  const after = await take();
+  const suspects = (args = {}) =>
+    call("get_memory_leak_suspects", { before, after, ...args });
+  const report = await suspects();
+  assert.equal(report.samples, 3);
+  assert.deepEqual(
+    report.suspects.map((r) => [
+      r.type,
+      r.trend,
+      r.countDelta,
+      r.shallowBytesDelta,
+    ]),
+    [
+      ["array", "repeated_growth", 2, 200],
+      ["object", "net_growth", 1, 80],
+    ],
+  );
+  assert.equal((await suspects({ limit: 1 })).suspects.length, 1);
+  assert.equal((await suspects({ minBytes: 200 })).total, 1);
+  assert.equal((await suspects({ minBytes: 201 })).total, 0);
+  assert.equal((await suspects({ after: foreign })).error, "session_mismatch");
+  assert.equal((await suspects({ before: after })).error, "invalid_order");
+  assert.equal(count, 3);
+});
