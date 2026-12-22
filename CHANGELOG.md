@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 (unreleased)
+
+- Clarify all 22 tools and their input fields. Add a shuffled tool selection exercise and contract tests.
+- Require integer log timestamps in `sinceMs` and reject incompatible network outcomes.
+- Preserve adjacent console preview fields after redaction and keep slash separators in page titles.
+- Request zero CDP buffer limits, track hosted `app://` requests and report recognized CSP directives.
+- Keep samples with missing renderer PIDs or invalid CPU readings. Preserve growth history across brief pauses.
+- Group consecutive CPU and memory breaches by process lifetime. Freeze incident `value` now reports duration in milliseconds or null. Use `webContentsId` for the previous identifier.
+
 ## 0.4.0
 
 - Add five read-only MCP tools for renderer request history, failures, slow requests, endpoint statistics and Chromium errors.

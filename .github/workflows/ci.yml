@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, feature/ipc-tracing, feature/performance-diagnostics, feature/network-diagnostics]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -31,6 +31,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npm run test:routing
       - name: Install and test the npm tarball
         run: |
           npm pack

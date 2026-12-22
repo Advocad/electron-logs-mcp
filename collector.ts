@@ -53,10 +53,11 @@ function previewText(preview: any, array: boolean, depth = 0): string {
   for (const prop of props.slice(0, 8)) {
     if (typeof prop?.name !== "string") continue;
     const key = prop.name;
-    const name = key.slice(0, 64);
+    const header = /authorization|cookie/i.test(key);
+    const name = header ? JSON.stringify(key.slice(0, 64)) : key.slice(0, 64);
     let value: string;
     if (/password|secret|token|authorization|cookie|api[_-]?key/i.test(key)) {
-      value = "[redacted]";
+      value = header ? JSON.stringify("[redacted]") : "[redacted]";
     } else if (Array.isArray(prop.valuePreview?.properties)) {
       value =
         depth === 0
@@ -187,7 +188,7 @@ function targetMetadata(t: { title?: unknown; url?: unknown }) {
             .slice(0, 512)
             .replace(/(?:file|data|blob):[\s\S]*/gi, "[url]")
             .replace(/[a-z][\w+.-]*:\/\/\S+/gi, "[url]")
-            .replace(/(?:^|\s)(?:[A-Za-z]:[\\/]|\/)[\s\S]*/g, " [path]")
+            .replace(/(^|\s)(?:[A-Za-z]:[\\/]|\/(?=\S))[\s\S]*/g, "$1[path]")
             .replace(/\S+@\S+/g, "[email]")
             .replace(/[\u0000-\u001f]/g, " "),
         ).slice(0, 120)
@@ -288,7 +289,11 @@ async function discover(main: boolean) {
             JSON.stringify({
               id: 2,
               method: "Network.enable",
-              params: { maxPostDataSize: 0 },
+              params: {
+                maxPostDataSize: 0,
+                maxTotalBufferSize: 0,
+                maxResourceBufferSize: 0,
+              },
             }),
           );
           ws.send(JSON.stringify({ id: 3, method: "Log.enable" }));

@@ -141,13 +141,13 @@ Connect the renderer debugger, call `get_status` and check that the page lists `
 
 | Tool | Result |
 | --- | --- |
-| `get_network_requests` | HTTP and HTTPS attempts in reverse start order. Redirects create separate rows. |
+| `get_network_requests` | HTTP, HTTPS and hosted `app://` attempts in reverse start order. Redirects create separate rows. |
 | `get_failed_requests` | HTTP 4xx/5xx responses and network failures, excluding cancellations. |
 | `get_slow_requests` | Finished attempts including failures and redirects, slowest first. Set `minMs` (default 1000). |
 | `get_network_stats` | Counts, recorded encoded bytes, mean, nearest-rank p95 and maximum duration by method, origin and route. |
 | `get_browser_errors` | Chromium warnings and errors with source, level, inferred category and a request ID when available. |
 
-All tools accept `target`, `origin`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For stats the limit applies to groups after aggregation. The first four also accept `method`, `route`, `type` (e.g. Fetch or XHR), HTTP `status` and `state` (pending, finished, failed, canceled, redirected or interrupted). For browser errors use `level`, `source` or `category` (csp, cors, mixed-content, resource, deprecation or browser). Categories are best-effort. An error and a failed request may describe the same incident.
+All tools accept `target`, `origin`, `sinceMs` (Unix milliseconds) and `limit` (1–100, default 30). For stats the limit applies to groups after aggregation. The first four also accept `method`, `route`, `type` (e.g. Fetch or XHR), HTTP `status` and `state` (pending, finished, failed, canceled, redirected or interrupted). For browser errors use `level`, `source` or `category` (csp, cors, mixed-content, resource, deprecation or browser). Categories are best-effort. CSP errors may include a recognized directive name such as `img-src`. The failed request tool accepts only `failed` for `state`. The slow request tool accepts `finished`, `failed` or `redirected`. Omit `state` to include all applicable outcomes. An error and a failed request may describe the same incident.
 
 ### Route privacy
 
@@ -158,7 +158,7 @@ Requests retain the origin, which can include a sensitive hostname. By default e
 NETWORK_ROUTES = "/api/users/:id,/api/calls/:id/join,/health"
 ```
 
-For example, call `get_network_stats` with `{"route":"/api/users/:id","method":"GET"}` or `get_failed_requests` with `{"status":503}`. Only put public labels in the templates. The network store excludes raw URLs, query strings, credentials, headers, bodies and raw browser log text. CDP can still deliver sensitive data to the collector. Ordinary console logs are separate and use best-effort redaction.
+For example, call `get_network_stats` with `{"route":"/api/users/:id","method":"GET"}` or `get_failed_requests` with `{"status":503}`. Only put public labels in the templates. The collector requests zero CDP total and per-resource buffer sizes. The network store excludes raw URLs, query strings, credentials, headers, bodies and raw browser log text. CDP can still deliver sensitive data to the collector. Ordinary console logs are separate and use best-effort redaction.
 
 The in-memory history holds 3,000 attempts and 1,000 browser issues across pages. A disconnect marks unfinished requests as interrupted. Durations use monotonic CDP timestamps and cover the full observed attempt, including transfer time. Statistics include canceled attempts with known duration. Missing durations are excluded and missing byte counts contribute zero. A missing request start or eviction can leave gaps.
 
@@ -338,17 +338,32 @@ The optional second argument defaults to the following settings.
 | `get_memory_growth` | Changes in working set or main heap for current processes, optionally by `pid` |
 | `get_event_loop_stats` | Mean, p95 and maximum main event loop delay per interval |
 | `get_unresponsive_windows` | WebContents ID, OS PID, freeze duration and recovery or destruction |
-| `get_performance_incidents` | Per-sample threshold crossings, freezes and sustained growth with log sequence numbers and IPC trace IDs within ±2 seconds |
+| `get_performance_incidents` | CPU and memory episodes, loop spikes, freezes and sustained growth with log sequence numbers and IPC trace IDs within ±2 seconds |
 
 Ask your client to find the biggest main loop delay during the last five minutes, check nearby IPC traces and compare memory before and after the operation. Matching timestamps alone cannot establish cause. IPC references require tracing. Log references require the corresponding log sources.
+
+Consecutive CPU or memory breaches for the same process lifetime form one episode per metric. Each episode records the first sample time (`time`), most recent breach (`lastTime`), peak (`value`) and sample count (`samples`). Nearby log and IPC references use the first sample. A gap longer than both 15 seconds and three sampling intervals starts a new episode. Freeze incidents report `webContentsId` separately. Both `value` and `durationMs` contain milliseconds or null if the duration is unknown. A freeze PID of 0 means the renderer PID was unavailable. Invalid CPU readings appear as null.
 
 History uses Unix milliseconds and lives in the MCP server. The server retains one SDK session, up to 7,200 samples, at most 128 processes per frame. Choose 250–60,000 ms and 1–30 whole minutes. Use `minutes` relative to the newest sample and `limit` (1–100, default 20) for recent history, changes, freezes or incidents. Check `no_data` and `stale` before interpreting results. Reconnecting can miss events. Late SDK installation misses readiness and existing WebContents. Each sample emits one debug line, visible in the application console. The SDK records no heap dumps or window URLs.
 
 MB fields use MiB. Shared memory may appear in multiple working sets. CPU is Electron's per-process percentage and is unavailable for the first observation. Other calls to getAppMetrics can affect the measurement interval. Loop delay uses a 20 ms resolution and is reported after the loop resumes. Renderer V8 heap and individual JavaScript stacks are outside this tool's scope.
 
-Growth needs at least six samples spanning 30 seconds. Three consecutive groups must have increasing minima and the rate between the first and last minima must reach the configured threshold. A gap longer than three intervals resets the series. Sustained growth warrants investigation and does not prove a leak.
+Growth needs at least six samples spanning 30 seconds. Three consecutive groups must have increasing minima and the rate between the first and last minima must reach the configured threshold. A gap resets the series when it exceeds both 15 seconds and three sampling intervals. Sustained growth warrants investigation and does not prove a leak.
 
 For a local exercise, set `DEMO_LOAD=1` when launching the demo. It blocks the main loop for about 150 ms every two seconds for 24 cycles, retains up to 48 MiB of buffers and releases the references five seconds later. RSS may stay high after release. Leave this flag off for normal use.
+
+## Testing agent tool selection
+
+Use `npm run test:routing` to replay the 22 reference calls against a local stdio server with debugger discovery disabled. This checks the MCP contract without running a model.
+
+For an independent first-call evaluation, generate a shuffled catalog with numeric tool IDs and no answer key. Give only the quiz file to a fresh model session and save its JSON array as `answers.json`.
+
+```sh
+node routing.mjs quiz > quiz.json
+node routing.mjs score quiz.json answers.json
+```
+
+The scorer checks the selected tool, exact arguments and acceptance by the server separately. Use the same checkout for both commands. The examples test explicit requests, including time conversions. They do not measure multi-step diagnosis or the quality of live telemetry.
 
 ## Scope and limitations
 

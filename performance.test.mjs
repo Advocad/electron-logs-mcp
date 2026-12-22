@@ -181,3 +181,111 @@ test("Main SDK observes readiness, normalizes KiB, records freezes and detaches"
   stop();
   assert.equal(w.eventNames().length + app.eventNames().length, 0);
 });
+
+test("CPU and memory episodes retain peaks and split at recovery and PID reuse", async (t) => {
+  const call = await setup(t),
+    session = randomUUID();
+  for (let i = 0; i < 26; i++) {
+    emit({
+      session,
+      time: time + i * 1000,
+      sampleIntervalMs: 1000,
+      loop: null,
+      processes: [
+        {
+          pid: 8,
+          creationTime: i < 24 ? 1 : 2,
+          type: "Tab",
+          cpuPercent: i === 22 ? 0 : 85,
+          memoryMB: 1200 + i,
+        },
+      ],
+      freezes:
+        i === 1
+          ? [
+              {
+                pid: 8,
+                id: 42,
+                since: time + 10,
+                end: time + 510,
+                reason: "responsive",
+              },
+            ]
+          : [],
+    });
+  }
+  const { incidents } = await call("get_performance_incidents");
+  const cpu = incidents.filter((e) => e.kind === "cpuPercent");
+  assert.deepEqual(
+    cpu.map((e) => e.samples),
+    [2, 1, 22],
+  );
+  const memory = incidents.filter((e) => e.kind === "memoryMB");
+  assert.deepEqual(
+    memory.map((e) => [e.samples, e.value]),
+    [
+      [2, 1225],
+      [24, 1223],
+    ],
+  );
+  const freeze = incidents.find((e) => e.kind === "unresponsive");
+  assert.equal(freeze.webContentsId, 42);
+  assert.equal(freeze.value, 500);
+  assert.equal(freeze.durationMs, 500);
+});
+test("Brief pauses preserve growth and longer gaps reset it. Freeze duration never goes negative", async (t) => {
+  const call = await setup(t),
+    session = randomUUID();
+  for (let i = 0; i <= 60; i++) {
+    if (i >= 30 && i < 35) continue;
+    emit({
+      session,
+      time: time + i * 500,
+      sampleIntervalMs: 500,
+      main: { ...base.main, heapUsedMB: 5 + i },
+      freezes: [{ id: 2, pid: 0, since: time + 35000 }],
+    });
+  }
+  assert.equal(
+    (await call("get_memory_growth")).growth[0].status,
+    "sustained_growth",
+  );
+  assert.equal(
+    (await call("get_unresponsive_windows")).windows[0].durationMs,
+    0,
+  );
+  emit({ session, time: time + 45001, sampleIntervalMs: 500 });
+  assert.equal((await call("get_memory_growth")).growth[0].samples, 1);
+});
+test("Missing renderer and invalid CPU readings keep SDK samples usable", async (t) => {
+  const call = await setup(t);
+  const app = Object.assign(new EventEmitter(), {
+    isReady: () => false,
+    getAppMetrics: () =>
+      [50, -1, NaN, Infinity].map((percentCPUUsage, pid) => ({
+        pid: pid + 1,
+        creationTime: 1,
+        type: "Tab",
+        memory: { workingSetSize: 1024 },
+        cpu: { percentCPUUsage },
+      })),
+  });
+  const w = Object.assign(new EventEmitter(), {
+    id: 8,
+    getOSProcessId: () => -1,
+  });
+  t.mock.method(console, "debug", (s) => consumePerformance(s, true));
+  const stop = installPerformanceTracing(app, { sampleIntervalMs: 250 });
+  t.after(stop);
+  app.emit("web-contents-created", {}, w);
+  w.emit("unresponsive");
+  app.emit("ready");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const snapshot = await call("get_performance");
+  assert(snapshot.samples >= 2);
+  assert.deepEqual(
+    snapshot.processes.map((p) => p.cpuPercent),
+    [50, null, null, null],
+  );
+  assert.equal((await call("get_unresponsive_windows")).windows[0].pid, 0);
+});

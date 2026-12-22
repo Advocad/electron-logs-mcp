@@ -208,3 +208,34 @@ test("evicted requests stay evicted and unfinished requests have no duration", a
     });
   assert.equal((await call("get_browser_errors")).total, 2);
 });
+
+test("app origins remain distinct and CSP metadata only retains recognized directives", async (t) => {
+  const { call, start, store } = await setup(t);
+  for (const host of ["a", "b"]) {
+    start("/", {
+      request: {
+        url: "app://" + host + "/PRIVATE?secret=PRIVATE",
+        method: "GET",
+      },
+    });
+  }
+  const { requests } = await call("get_network_requests");
+  assert.deepEqual(
+    requests.map((r) => r.origin),
+    ["app://b", "app://a"],
+  );
+  assert.notEqual(requests[0].route, requests[1].route);
+  for (const name of ["PRIVATE", "img-src"]) {
+    store.consume("page/a", "Log.entryAdded", {
+      entry: {
+        level: "error",
+        text: 'Content Security Policy directive: "' + name + ' PRIVATE"',
+        url: "app://a/PRIVATE",
+      },
+    });
+  }
+  const { errors } = await call("get_browser_errors");
+  assert.equal(errors[0].directive, "img-src");
+  assert.equal(errors[1].directive, undefined);
+  assert.equal(errors[0].origin, "app://a");
+});
