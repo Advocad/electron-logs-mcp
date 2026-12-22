@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 test(
-  "packaged MCP client observes real HTTP and CSP events from an isolated Chromium page",
+  "packaged MCP client observes HTTP, CSP and V8 heap summaries from an isolated Chromium page",
   { timeout: 45000 },
   async (t) => {
     const http = createServer((req, res) => {
@@ -88,6 +88,7 @@ test(
         env: {
           MAIN_PORT: "0",
           RENDERER_PORT: port,
+          HEAP_DIAGNOSTICS: "1",
           NETWORK_ROUTES: "/orders/:id,/missing",
         },
       }),
@@ -142,5 +143,17 @@ test(
         (r) => r.category === "csp",
       ),
     );
+    const page = (await call("get_status", {})).targets.find(
+      (t) => t.url === origin && t.open,
+    );
+    assert(page);
+    const before = await call("take_heap_snapshot", { target: page.id });
+    const after = await call("take_heap_snapshot", { target: page.id });
+    assert(before.count > 0 && after.shallowBytes > 0);
+    const { delta } = await call("compare_heap_snapshots", {
+      before: before.snapshotId,
+      after: after.snapshotId,
+    });
+    assert.equal(delta.count, after.count - before.count);
   },
 );

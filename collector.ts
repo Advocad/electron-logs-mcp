@@ -207,11 +207,17 @@ const connections = new Map<
   string,
   {
     socket: WebSocket;
+    session: object;
     diagnostics?: Diagnostics;
     metadata: ReturnType<typeof targetMetadata>;
   }
 >();
 const health: Record<string, string> = {};
+export function heapTarget(id: string) {
+  const entry = connections.get(id);
+  if (entry?.socket.readyState === 1)
+    return { url: entry.socket.url, session: entry.session };
+}
 export function status() {
   return {
     health,
@@ -279,7 +285,8 @@ async function discover(main: boolean) {
       const diagnostics: Diagnostics | undefined = main
         ? undefined
         : { network: initial, browserLog: initial };
-      connections.set(key, { socket: ws, metadata, diagnostics });
+      const connection = { socket: ws, metadata, diagnostics, session: {} };
+      connections.set(key, connection);
       const receive = receiver(key, main);
       const timer = setTimeout(() => ws.close(), 4000);
       ws.onopen = () => {
@@ -310,6 +317,8 @@ async function discover(main: boolean) {
             diagnostics[data.id === 2 ? "network" : "browserLog"] = data.error
               ? "unavailable"
               : "enabled";
+          if (data.method === "Runtime.executionContextsCleared")
+            connection.session = {};
           receive(data);
         } catch {
           /* ignore malformed messages */

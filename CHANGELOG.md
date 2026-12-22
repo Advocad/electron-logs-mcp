@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- Add opt-in V8 heap capture and comparison by node type for local main and page targets. Keep up to eight in-memory summaries and reject comparisons across target sessions.
+
 ## 0.4.1
 
 - Clarify all 22 tools and their input fields. Add a shuffled tool selection exercise and contract tests.

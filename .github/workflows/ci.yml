@@ -32,13 +32,14 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:routing
+      - run: HEAP_DIAGNOSTICS=1 npm run test:routing
       - name: Install and test the npm tarball
         run: |
           npm pack
           mkdir consumer
           npm install --prefix consumer --engine-strict --ignore-scripts --no-audit --no-fund ./electron-logs-mcp-*.tgz
           SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm test
-      - name: Test five network tools against a local Chromium page
+      - name: Test five network tools and heap snapshots against a local Chromium page
         if: runner.os == 'Linux'
         run: SERVER_ENTRY=consumer/node_modules/electron-logs-mcp/dist/server.js npm run test:browser
       - name: Test two Electron windows and all three log sources
