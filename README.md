@@ -35,7 +35,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch v0.4.0 https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.4.1 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -168,7 +168,7 @@ Run `npm run test:browser` with Google Chrome installed. Set `CHROME_BIN` to an 
 
 Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.4.0`. Keep tracing in development builds only.
 
-For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.4.0.tgz` inside your app. To launch the matching server from the installed archive:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.4.1.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]

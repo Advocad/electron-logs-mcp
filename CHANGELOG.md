@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 (unreleased)
+## 0.4.1
 
 - Clarify all 22 tools and their input fields. Add a shuffled tool selection exercise and contract tests.
 - Require integer log timestamps in `sinceMs` and reject incompatible network outcomes.
