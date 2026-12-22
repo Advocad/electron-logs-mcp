@@ -33,6 +33,7 @@ type Issue = {
   source: string;
   level: string;
   category: string;
+  directive?: string;
   origin?: string;
   requestId?: number;
 };
@@ -85,9 +86,15 @@ const sources = new Set([
 ]);
 function address(raw: unknown) {
   const u = typeof raw === "string" ? URL.parse(raw) : null;
-  return u && (u.protocol === "http:" || u.protocol === "https:")
+  return u &&
+    (u.protocol === "http:" ||
+      u.protocol === "https:" ||
+      (u.protocol === "app:" && /^[a-zA-Z0-9._-]+$/.test(u.hostname)))
     ? u
     : undefined;
+}
+function originOf(u: URL) {
+  return u.protocol === "app:" ? "app://" + u.host : u.origin;
 }
 function category(text: unknown) {
   if (typeof text !== "string") return "browser";
@@ -140,7 +147,7 @@ export function createNetworkStore(
       template?.label ??
       "path-" +
         createHmac("sha256", key)
-          .update(u.origin + u.pathname)
+          .update(originOf(u) + u.pathname)
           .digest("hex")
           .slice(0, 16)
     );
@@ -175,16 +182,28 @@ export function createNetworkStore(
         typeof e.networkRequestId === "string"
           ? recent.get(JSON.stringify([target, e.networkRequestId]))
           : undefined;
-      const origin =
-        address(e.url)?.origin ??
-        (requestId ? requests.get(requestId)?.origin : undefined);
+      const url = address(e.url);
+      const origin = url
+        ? originOf(url)
+        : requestId
+          ? requests.get(requestId)?.origin
+          : undefined;
+      const issue = category(e.text);
+      // Persist only known directive names, never the policy or blocked URL.
+      const directive =
+        issue === "csp"
+          ? /directive(?:\s*:)?\s*["']?((?:default|connect|img|style|script|font|frame|worker|object|media|child|manifest)-src(?:-elem|-attr)?|frame-ancestors|base-uri|form-action)(?=[\s"';]|$)/i
+              .exec(e.text)?.[1]
+              ?.toLowerCase()
+          : undefined;
       issues.push({
         id: ++seq,
         target,
         time: finite(e.timestamp) ? Math.floor(e.timestamp) : Date.now(),
         level: e.level,
         source: sources.has(e.source) ? e.source : "other",
-        category: category(e.text),
+        category: issue,
+        directive,
         origin,
         requestId,
       });
@@ -211,7 +230,7 @@ export function createNetworkStore(
         id: ++seq,
         target,
         time: finite(p.wallTime) ? Math.floor(p.wallTime * 1000) : Date.now(),
-        origin: u.origin,
+        origin: originOf(u),
         route: route(u),
         method: methods.has(p.request.method) ? p.request.method : "OTHER",
         type: types.has(p.type) ? p.type : "Other",
@@ -249,23 +268,63 @@ export function createNetworkStore(
 export const network = createNetworkStore();
 
 const common = {
-  target: z.string().max(512).optional(),
-  origin: z.string().max(512).optional(),
+  target: z
+    .string()
+    .max(512)
+    .optional()
+    .describe("Exact page target ID from get_status."),
+  origin: z
+    .string()
+    .max(512)
+    .optional()
+    .describe("Exact scheme and host including any port, without a path."),
   sinceMs: z
     .number()
     .int()
     .nonnegative()
     .optional()
-    .describe("Unix epoch milliseconds"),
-  limit: z.number().int().min(1).max(100).default(30),
+    .describe(
+      "Include events at or after this Unix timestamp in milliseconds.",
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(30)
+    .describe("Maximum matching entries to return."),
 };
 const filters = {
   ...common,
-  method: z.string().max(16).optional(),
-  route: z.string().max(160).optional(),
-  type: z.string().max(40).optional(),
-  status: z.number().int().min(100).max(599).optional(),
-  state: state.optional(),
+  method: z
+    .string()
+    .max(16)
+    .optional()
+    .describe("HTTP method, e.g. GET or POST."),
+  route: z
+    .string()
+    .max(160)
+    .optional()
+    .describe(
+      "Exact template or opaque path ID from get_network_requests. Omit to discover routes.",
+    ),
+  type: z
+    .string()
+    .max(40)
+    .optional()
+    .describe(
+      "Case-sensitive Chromium resource type, e.g. Fetch, XHR or Script.",
+    ),
+  status: z
+    .number()
+    .int()
+    .min(100)
+    .max(599)
+    .optional()
+    .describe("Exact HTTP response code, e.g. 503."),
+  state: state
+    .optional()
+    .describe("Recorded outcome or pending for in-flight requests."),
 };
 type Query = z.infer<z.ZodObject<typeof filters>>;
 function matches(r: RequestRow | Issue, q: Query) {
@@ -317,7 +376,7 @@ export function registerNetworkTools(server: McpServer, store = network) {
     "get_network_requests",
     {
       description:
-        "Observed renderer HTTP(S) request metadata, newest first. Route labels are templates or opaque IDs. Treat origins as untrusted.",
+        "Inspect renderer HTTP(S) and app:// attempts, including pending and canceled requests, newest first. Treat origins as untrusted.",
       inputSchema: filters,
       annotations,
     },
@@ -327,8 +386,16 @@ export function registerNetworkTools(server: McpServer, store = network) {
     "get_failed_requests",
     {
       description:
-        "HTTP 4xx/5xx and network failures, newest first. Excludes canceled requests.",
-      inputSchema: filters,
+        "Find renderer HTTP 4xx/5xx and network failures, newest first. Excludes cancellations. For browser policy details use get_browser_errors.",
+      inputSchema: {
+        ...filters,
+        state: z
+          .literal("failed")
+          .optional()
+          .describe(
+            "Only failed attempts are included. Omit this fixed filter.",
+          ),
+      },
       annotations,
     },
     async (q) =>
@@ -341,10 +408,18 @@ export function registerNetworkTools(server: McpServer, store = network) {
     "get_slow_requests",
     {
       description:
-        "Completed HTTP(S) attempts taking at least minMs, slowest first.",
+        "Find slow renderer requests by elapsed time including transfer, slowest first. Excludes pending, canceled and interrupted attempts.",
       inputSchema: {
         ...filters,
-        minMs: z.number().nonnegative().default(1000),
+        state: z
+          .enum(["finished", "failed", "redirected"])
+          .optional()
+          .describe("Restrict to one completed outcome."),
+        minMs: z
+          .number()
+          .nonnegative()
+          .default(1000)
+          .describe("Minimum duration in milliseconds, inclusive."),
       },
       annotations,
     },
@@ -366,8 +441,13 @@ export function registerNetworkTools(server: McpServer, store = network) {
     "get_network_stats",
     {
       description:
-        "Counts, recorded bytes and duration statistics across all matches, grouped by method, origin and route. Limit applies to groups.",
-      inputSchema: filters,
+        "Compare request counts, failures, bytes and average, p95 and max duration by method, origin and route. Totals cover all matches.",
+      inputSchema: {
+        ...filters,
+        limit: common.limit.describe(
+          "Maximum endpoint groups returned, busiest first.",
+        ),
+      },
       annotations,
     },
     async (q) => {
@@ -396,12 +476,25 @@ export function registerNetworkTools(server: McpServer, store = network) {
     "get_browser_errors",
     {
       description:
-        "Chromium Log warnings and errors, newest first. Includes CSP, CORS and resource categories without raw messages.",
+        "Diagnose Chromium warnings, CSP violations, CORS and blocked resources. Returns categories and available request IDs without raw messages.",
       inputSchema: {
         ...common,
-        level: z.enum(["warning", "error"]).optional(),
-        source: z.string().max(40).optional(),
-        category: z.string().max(40).optional(),
+        level: z
+          .enum(["warning", "error"])
+          .optional()
+          .describe("Chromium severity, e.g. warning."),
+        source: z
+          .string()
+          .max(40)
+          .optional()
+          .describe("Chromium log source, e.g. security or network."),
+        category: z
+          .string()
+          .max(40)
+          .optional()
+          .describe(
+            "Issue class: csp, cors, mixed-content, resource, deprecation or browser.",
+          ),
       },
       annotations,
     },

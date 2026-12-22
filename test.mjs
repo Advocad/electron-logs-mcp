@@ -60,9 +60,24 @@ test("MCP stdio + optional live Electron demo", async () => {
     );
     assert.equal(client.getServerVersion()?.version, pkg.version);
     for (const tool of (await client.listTools()).tools) {
+      assert(tool.description?.trim(), tool.name);
+      for (const [key, field] of Object.entries(tool.inputSchema.properties)) {
+        assert(field.description?.trim(), tool.name + "." + key);
+      }
       assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
       assert.equal(tool.annotations?.destructiveHint, false, tool.name);
       assert.equal(tool.annotations?.openWorldHint, false, tool.name);
+    }
+    for (const [name, args] of [
+      ["get_logs", { sinceMs: 0.5 }],
+      ["get_failed_requests", { state: "finished" }],
+      ["get_slow_requests", { state: "pending" }],
+    ]) {
+      assert.equal(
+        (await client.callTool({ name, arguments: args })).isError,
+        true,
+        name,
+      );
     }
     const call = async (name, args = {}) =>
       JSON.parse(
@@ -268,7 +283,11 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
       sockets.push(url.href);
       commands.set(url.port, this);
       this.sent = [];
-      this.send = (raw) => this.sent.push(JSON.parse(raw).method);
+      this.send = (raw) => {
+        const { method, params } = JSON.parse(raw);
+        if (method === "Network.enable") this.buffers = params;
+        this.sent.push(method);
+      };
       this.readyState = 1;
     }
   };
@@ -309,6 +328,15 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
   const page = () => status().targets.find((t) => t.id === "page/valid");
   assert.equal(page().url, "https://example.org");
   assert.equal(page().title, "Call token=[redacted]");
+  for (const [label, expected] of [
+    ["Settings / Audio", "Settings / Audio"],
+    ["/Users/private/file", "[path]"],
+    ["Call /Users/private", "Call [path]"],
+  ]) {
+    title = label;
+    await watch();
+    assert.equal(page().title, expected);
+  }
   title = "Stats";
   await watch();
   assert.equal(page().title, "Stats");
@@ -342,6 +370,11 @@ test("discovery skips broken targets and retains the loopback restriction", asyn
       "Network.enable",
       "Log.enable",
     ]);
+    assert.deepEqual(renderer.buffers, {
+      maxTotalBufferSize: 0,
+      maxResourceBufferSize: 0,
+      maxPostDataSize: 0,
+    });
     renderer.onmessage({ data: JSON.stringify({ id: 2, result: {} }) });
     renderer.onmessage({
       data: JSON.stringify({ id: 3, error: { message: "unsupported" } }),
@@ -380,6 +413,13 @@ test("CDP previews preserve useful fields and redact before formatting", () => {
       },
     ],
   };
+  for (const name of ["authorization", "cookie", "set-cookie"]) {
+    const text = show({
+      preview: { properties: [{ ...secret, name }, preview.properties[0]] },
+    });
+    assert.match(text, /redacted.*status: 401}/);
+    assert.doesNotMatch(text, /private/);
+  }
   const text = show({ value: "auth" }, { description: "Object", preview });
   assert.match(text, /auth .*status: 401.*retry: true/);
   assert.match(text, /redacted/);

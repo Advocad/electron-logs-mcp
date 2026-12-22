@@ -11,7 +11,8 @@
     "test": "node --test test.mjs ipc.test.mjs performance.test.mjs network.test.mjs",
     "test:browser": "node --test browser.test.mjs",
     "prepack": "npm run build",
-    "demo:build": "esbuild demo/main.cjs demo/preload.cjs --bundle --platform=node --external:electron --outdir=demo/build --out-extension:.js=.cjs"
+    "demo:build": "esbuild demo/main.cjs demo/preload.cjs --bundle --platform=node --external:electron --outdir=demo/build --out-extension:.js=.cjs",
+    "test:routing": "node routing.mjs check"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -22,7 +23,7 @@
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   },
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Read Electron logs, trace IPC and diagnose network requests, CPU, memory and event loop delays with a local MCP server.",
   "license": "MIT",
   "author": "Advocad",

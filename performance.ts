@@ -65,7 +65,11 @@ export function installPerformanceTracing(
     const id = w.id;
     function freeze() {
       if (!active.has(id))
-        active.set(id, { id, pid: w.getOSProcessId(), since: Date.now() });
+        active.set(id, {
+          id,
+          pid: Math.max(0, w.getOSProcessId()),
+          since: Date.now(),
+        });
     }
     function finish(reason: "responsive" | "destroyed") {
       const entry = active.get(id);
@@ -98,9 +102,12 @@ export function installPerformanceTracing(
         pid,
         creationTime,
         type,
-        cpuPercent: previous.has(pid + "/" + creationTime)
-          ? cpu.percentCPUUsage
-          : null,
+        cpuPercent:
+          previous.has(pid + "/" + creationTime) &&
+          Number.isFinite(cpu.percentCPUUsage) &&
+          cpu.percentCPUUsage >= 0
+            ? cpu.percentCPUUsage
+            : null,
         memoryMB: memory.workingSetSize / 1024,
         privateMB:
           memory.privateBytes === undefined

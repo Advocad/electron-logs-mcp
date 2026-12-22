@@ -112,13 +112,16 @@ function freezes(rows: Frame[]) {
   const current = new Set(
     rows
       .at(-1)!
-      .freezes.filter((e) => !e.end)
+      .freezes.filter((e) => e.end === undefined)
       .map((e) => e.id + "/" + e.since),
   );
   return Array.from(events, ([id, e]) => ({
     ...e,
     status: e.reason ?? (current.has(id) ? "unresponsive" : "unknown"),
-    durationMs: e.end || current.has(id) ? (e.end ?? time) - e.since : null,
+    durationMs:
+      e.end !== undefined || current.has(id)
+        ? Math.max(0, (e.end ?? time) - e.since)
+        : null,
   }));
 }
 
@@ -128,7 +131,10 @@ function growth(rows: Frame[], pid?: number) {
   const series = new Map<string, { time: number; value: number }[]>();
   function add(id: string, time: number, value: number) {
     let points = series.get(id);
-    if (!points || time - points.at(-1)!.time > last.sampleIntervalMs * 3) {
+    if (
+      !points ||
+      time - points.at(-1)!.time > Math.max(15000, last.sampleIntervalMs * 3)
+    ) {
       points = [];
       series.set(id, points);
     }
@@ -190,25 +196,56 @@ function growth(rows: Frame[], pid?: number) {
 type Log = { time: number; seq: number; source: string; level: string };
 function incidents(rows: Frame[], logs: Log[], limit: number) {
   const last = rows.at(-1)!;
-  const events: { time: number; kind: string; pid: number; value: number }[] =
-    [];
+  type Incident = {
+    time: number;
+    kind: string;
+    pid: number;
+    value: number | null;
+    webContentsId?: number;
+    durationMs?: number | null;
+    lastTime?: number;
+    samples?: number;
+  };
+  const events: Incident[] = [];
+  type Episode = Incident & {
+    lastTime: number;
+    samples: number;
+    value: number;
+  };
+  let previous = new Map<string, Episode>();
   for (const f of rows) {
-    for (const p of f.processes) {
-      if (p.cpuPercent !== null && p.cpuPercent >= f.thresholds.cpuPercent)
-        events.push({
+    const current = new Map<string, Episode>();
+    function breach(p: Process, kind: "cpuPercent" | "memoryMB") {
+      const value = p[kind];
+      if (value === null || value < f.thresholds[kind]) return;
+      const id = key(p) + "/" + kind;
+      const prior = previous.get(id);
+      if (
+        prior &&
+        f.time - prior.lastTime <= Math.max(15000, 3 * f.sampleIntervalMs)
+      ) {
+        prior.lastTime = f.time;
+        prior.samples++;
+        prior.value = Math.max(prior.value, value);
+        current.set(id, prior);
+      } else {
+        const event = {
           time: f.time,
-          kind: "cpuPercent",
+          kind,
           pid: p.pid,
-          value: p.cpuPercent,
-        });
-      if (p.memoryMB >= f.thresholds.memoryMB)
-        events.push({
-          time: f.time,
-          kind: "memoryMB",
-          pid: p.pid,
-          value: p.memoryMB,
-        });
+          value,
+          lastTime: f.time,
+          samples: 1,
+        };
+        events.push(event);
+        current.set(id, event);
+      }
     }
+    for (const p of f.processes) {
+      breach(p, "cpuPercent");
+      breach(p, "memoryMB");
+    }
+    previous = current;
     if (f.loop && f.loop.maxMs >= f.thresholds.eventLoopLagMs)
       events.push({
         time: f.time,
@@ -222,7 +259,9 @@ function incidents(rows: Frame[], logs: Log[], limit: number) {
       time: e.since,
       kind: "unresponsive",
       pid: e.pid,
-      value: e.id,
+      webContentsId: e.id,
+      durationMs: e.durationMs,
+      value: e.durationMs,
     });
   for (const g of growth(rows))
     if (g.status === "sustained_growth" && "mbPerMin" in g)
@@ -247,10 +286,38 @@ function incidents(rows: Frame[], logs: Log[], limit: number) {
 
 export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   const range = {
-    minutes: z.number().positive().max(30).optional(),
-    limit: z.number().int().min(1).max(100).default(20),
+    minutes: z
+      .number()
+      .positive()
+      .max(30)
+      .optional()
+      .describe(
+        "Look back from the latest sample in minutes. Omit for all retained history.",
+      ),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .default(20)
+      .describe(
+        "Maximum recent history entries, changes, windows or incidents.",
+      ),
   };
-  const filter = { ...range, pid: int.optional() };
+  const filter = {
+    ...range,
+    pid: int
+      .optional()
+      .describe(
+        "OS process ID from get_processes. Main heap and loop context remain in history.",
+      ),
+  };
+  const snapshot = {
+    minutes: range.minutes.describe(
+      "Window in minutes for sample count and start time. Values always reflect the latest sample.",
+    ),
+    limit: range.limit.describe("Legacy option. Omit for a single snapshot."),
+  };
   type Query = { minutes?: number; limit: number; pid?: number };
   function tool(
     name: string,
@@ -293,7 +360,7 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   }
   tool(
     "get_processes",
-    "Current Electron processes and observed changes.",
+    "List current OS PIDs and process types. Check which processes appeared or disappeared after opening or closing a window.",
     range,
     (rows, last, q) => ({
       processes: last.processes,
@@ -302,8 +369,8 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   );
   tool(
     "get_performance",
-    "Latest CPU, memory, main startup and loop delay.",
-    range,
+    "Start here for a current CPU and memory overview, main startup readiness, thresholds and loop delay.",
+    snapshot,
     (_, last) => ({
       readyMs: last.readyMs,
       thresholds: last.thresholds,
@@ -314,25 +381,23 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   );
   tool(
     "get_performance_history",
-    "Recent samples, optionally filtered by PID.",
+    "Inspect raw CPU, memory and loop samples over time to compare spikes. For sustained trends use get_memory_growth.",
     filter,
     (rows, _, q) => ({
-      history: rows
-        .slice(-q.limit)
-        .map(({ time, processes, main, loop }) => ({
-          time,
-          processes: processes.filter(
-            (p) => q.pid === undefined || p.pid === q.pid,
-          ),
-          main,
-          loop,
-        })),
+      history: rows.slice(-q.limit).map(({ time, processes, main, loop }) => ({
+        time,
+        processes: processes.filter(
+          (p) => q.pid === undefined || p.pid === q.pid,
+        ),
+        main,
+        loop,
+      })),
     }),
   );
   tool(
     "get_memory_stats",
-    "Working sets by process and main V8 memory in MiB.",
-    range,
+    "Inspect current memory in MiB by process and compare main RSS, V8 heap and external memory.",
+    snapshot,
     (_, last) => ({
       main: last.main,
       processes: last.processes.map(
@@ -348,13 +413,21 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   );
   tool(
     "get_memory_growth",
-    "Sustained low-water growth by process lifetime. Cannot prove a leak.",
-    filter,
+    "Check sustained working-set and main heap growth in MiB/min. Needs six samples spanning 30 seconds. Cannot prove a leak.",
+    {
+      minutes: range.minutes,
+      limit: range.limit.describe(
+        "Legacy option. Omit to analyze the full window. Use pid to narrow results.",
+      ),
+      pid: filter.pid.describe(
+        "OS process ID to analyze across the selected interval.",
+      ),
+    },
     (rows, _, q) => ({ growth: growth(rows, q.pid) }),
   );
   tool(
     "get_event_loop_stats",
-    "Main loop delay in milliseconds per interval.",
+    "Check main thread stalls using latest and historical event loop delay (p95, max and mean in ms).",
     range,
     (rows, last, q) => ({
       latest: last.loop,
@@ -363,7 +436,7 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   );
   tool(
     "get_unresponsive_windows",
-    "WebContents freezes and recoveries with OS PID.",
+    "Identify frozen windows and recoveries by WebContents ID, duration in ms and OS PID (0 if unknown).",
     range,
     (rows, _, q) => ({
       windows: freezes(rows)
@@ -373,7 +446,7 @@ export function registerPerformanceTools(server: McpServer, logs: Log[]) {
   );
   tool(
     "get_performance_incidents",
-    "Threshold breaches and freezes with log and IPC references within two seconds. Timing alone does not establish cause.",
+    "Correlate CPU and memory episodes, loop spikes, growth and freezes with logs and IPC within two seconds of onset. Timing alone cannot establish cause.",
     range,
     (rows, _, q) => ({ incidents: incidents(rows, logs, q.limit) }),
   );
