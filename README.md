@@ -8,13 +8,13 @@ For example, ask your client:
 
 For opt-in [IPC tracing](#ipc-tracing), add the tracing SDK to your development build. Inspect slow handlers, failed requests, one-way notifications and calls that are still waiting for a response.
 
-Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. Use [network diagnostics](#network-diagnostics) to find failing or slow HTTP requests and browser errors. The server exposes 22 read-only MCP tools. All tools declare read-only, non-destructive, closed-world hints. Client approval policies still apply.
+Add [performance diagnostics](#performance-diagnostics) to correlate CPU, memory, window freezes and main loop delays with IPC and logs. Use [network diagnostics](#network-diagnostics) to find failing or slow HTTP requests and browser errors. The server exposes 22 read-only MCP tools by default. [Heap diagnostics](#heap-diagnostics) adds five optional tools in v0.5.0, for 27 total. Client approval policies still apply.
 
 ## Quick start
 
 Use **Node.js 22.24.0 or later** and npm. This requirement applies to the Node.js runtime that launches the MCP server. Your Electron app can use its own bundled runtime.
 
-Check your version with `node --version`. To start the server over stdio, run:
+Check your version with `node --version`. For v0.5.0 heap diagnostics, [run from source](#run-from-source) or install the matching local tarball. The npm example below starts v0.4.0 with the original 22 tools.
 
 ```sh
 npx -y electron-logs-mcp@0.4.0
@@ -35,7 +35,7 @@ Start your [Electron application](#connect-your-application) with debugging enab
 Node runs the TypeScript files directly, so there is no build step.
 
 ```sh
-git clone --branch v0.4.1 https://github.com/Advocad/electron-logs-mcp.git
+git clone --branch v0.5.0 https://github.com/Advocad/electron-logs-mcp.git
 cd electron-logs-mcp
 npm ci
 npm run check
@@ -168,7 +168,7 @@ Run `npm run test:browser` with Google Chrome installed. Set `CHROME_BIN` to an 
 
 Use the same version of the SDK and the MCP server. Install the SDK in your Electron app with `npm install --save-dev electron-logs-mcp@0.4.0`. Keep tracing in development builds only.
 
-For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.4.1.tgz` inside your app. To launch the matching server from the installed archive:
+For a local build, run `npm ci` and `npm pack` in the server checkout, then run `npm install --save-dev /absolute/path/to/electron-logs-mcp-0.5.0.tgz` inside your app. To launch the matching server from the installed archive:
 
 ```toml
 [mcp_servers.electron_logs]
@@ -352,9 +352,56 @@ Growth needs at least six samples spanning 30 seconds. Three consecutive groups 
 
 For a local exercise, set `DEMO_LOAD=1` when launching the demo. It blocks the main loop for about 150 ms every two seconds for 24 cycles, retains up to 48 MiB of buffers and releases the references five seconds later. RSS may stay high after release. Leave this flag off for normal use.
 
+## Heap diagnostics
+
+Available from v0.5.0. All five tools are disabled by default. Run `npm ci` and configure the local server with the following settings. Restart the client after changing the flag.
+
+```toml
+[mcp_servers.electron_logs]
+command = "node"
+args = ["/absolute/path/to/electron-logs-mcp/server.ts"]
+
+[mcp_servers.electron_logs.env]
+HEAP_DIAGNOSTICS = "1"
+```
+
+Use a disposable development session. A snapshot can pause the selected process, trigger garbage collection and require substantial additional memory. Avoid captures during latency measurements. No app SDK is required.
+
+1. Call `get_status` and choose an open `main/...` or `page/...` target.
+2. Ask for `take_heap_snapshot` with that exact `target` after warm-up. Save the returned `snapshotId`.
+3. Reproduce the issue and repeat the capture on the same target. To study repeated window creation, capture the persistent main process or another surviving window. A newly opened window has a different heap.
+4. Call `compare_heap_snapshots` with the earlier ID in `before` and the later ID in `after`. The server rejects reversed order, reconnects and observed execution context resets.
+
+5. Use `get_memory_leak_suspects` with the same IDs to rank V8 node types by net byte growth. The tool reads the stored summaries without triggering another capture.
+
+| Tool | Inputs | Result |
+| --- | --- | --- |
+| `take_heap_snapshot` | `target` | A snapshot ID and V8 counts and shallow sizes by type |
+| `compare_heap_snapshots` | `before`, `after` | Signed differences, including types that shrank or disappeared |
+| `get_memory_leak_suspects` | `before`, `after`, optional `minBytes` (default 1) and `limit` (1–16, default 5) | Types that increased in count and gained at least the requested bytes, largest gain first |
+| `get_detached_dom_nodes` | A `page/...` target and optional `limit` | Detached trees ranked by number of retained node IDs, including the root tag and backend ID |
+| `get_event_listeners` | A `page/...` target and optional `limit` | Current document listener groups and separate renderer counters |
+
+The suspect report uses all saved summaries from the same session between the selected endpoints. It marks `repeated_growth` only when both count and shallow bytes increase at every step across at least three samples. Other positive changes appear as `net_growth`. Compare similar workloads after warm-up. Investigate retaining paths in DevTools before concluding that a leak exists.
+
+Both DOM tools inspect the live page without taking a heap snapshot. Their `limit` is 1–100 (default 20) and affects only returned rows. Detached nodes may be intentionally cached. The experimental Chromium command can return `unsupported_command` on older builds. Listener groups use event type, numeric script ID, one-based handler line and column, and capture, passive and once flags. The query traverses the document without piercing shadow roots or frames. Window listeners and Node EventEmitter registrations are outside these groups. Renderer-wide counters have a different scope and may include other documents.
+
+DOM queries process potentially sensitive debugger responses locally. The returned data excludes markup, attributes, node text, function bodies and source URLs. Unrecognized event and tag names are grouped under `other`. Each query uses a separate connection with a 15-second timeout and an 8 MiB cumulative response limit. Only one DOM query can run at a time.
+
+Example requests:
+
+> In the same window, check detached DOM trees and event listeners before and after I close the panel ten times. Which handler locations have more registrations?
+
+
+> Take another heap snapshot of the same main process and compare it with the baseline. Which V8 node types grew most in shallow bytes? Compare the trend with get_memory_growth.
+
+Counts and `shallowBytes` describe V8 nodes and their own sizes. The delta is the later value minus the earlier value. A positive delta alone cannot identify a retaining object, prove a leak or explain total process RSS.
+
+The collector opens a separate local debugger connection for each capture. Raw chunks may contain secrets. It processes them in memory, discards names and values, and stores only the latest eight summaries across targets until exit. It writes no snapshot files. Unknown V8 types appear as `other`. One capture runs at a time with a 60-second collector timeout, a 128 MiB message budget and a two-million-character per-message limit (2 × 1024 × 1024). Disconnecting the collector cannot guarantee that V8 stops work immediately.
+
 ## Testing agent tool selection
 
-Use `npm run test:routing` to replay the 22 reference calls against a local stdio server with debugger discovery disabled. This checks the MCP contract without running a model.
+Use `npm run test:routing` to replay the 22 reference calls against a local stdio server with debugger discovery disabled. This checks the MCP contract without running a model. Set `HEAP_DIAGNOSTICS=1` for 27 calls. The five additional calls check the expected missing-target and missing-snapshot errors. The test suite separately captures and compares a live Node Inspector heap.
 
 For an independent first-call evaluation, generate a shuffled catalog with numeric tool IDs and no answer key. Give only the quiz file to a fresh model session and save its JSON array as `answers.json`.
 
@@ -367,7 +414,7 @@ The scorer checks the selected tool, exact arguments and acceptance by the serve
 
 ## Scope and limitations
 
-- The server connects to matching Node and page targets on the configured local ports. It sends `Runtime.enable` and, for pages with network diagnostics enabled, `Network.enable` and `Log.enable` and exposes no code execution tool. If the inspector delays application shutdown, disconnect the MCP client.
+- The server connects to matching Node and page targets on the configured local ports. It sends `Runtime.enable` and, for pages with network diagnostics enabled, `Network.enable` and `Log.enable` and exposes no code execution tool. Opt-in memory tools can additionally send `HeapProfiler.takeHeapSnapshot`, `DOM.getDetachedDomNodes`, `Memory.getDOMCounters`, `DOM.getDocument`, `DOM.resolveNode` and `DOMDebugger.getEventListeners`. If the inspector delays application shutdown, disconnect the MCP client.
 - The in-memory buffer holds the last 3,000 console events and runtime exceptions. Early messages may be missed, and reconnecting may produce duplicates. The server formats CDP previews with up to eight properties per level, two levels and 120 characters per string. It masks common credential fields and never requests additional properties. If CDP omits a preview, only the description may be available.
 - Direct stdout writes, log files and persistent history are outside the scope of this release.
 - Preload detection uses the name `Electron Isolated Context` or the filename in the top stack frame. Scripts sharing a context or filename can be misclassified. The default page context is classified as `renderer`. Unrecognized contexts are labeled `unknown`.

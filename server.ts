@@ -5,9 +5,17 @@ import { registerNetworkTools } from "./network.ts";
 import { registerPerformanceTools } from "./metrics.ts";
 import { registerIpcTools, readOnlyAnnotations } from "./ipc.ts";
 import { z } from "zod";
-import { logPage, logs, status, watch, sources } from "./collector.ts";
+import { registerHeapTools } from "./heap.ts";
+import {
+  heapTarget,
+  logPage,
+  logs,
+  status,
+  watch,
+  sources,
+} from "./collector.ts";
 
-const server = new McpServer({ name: "electron-logs", version: "0.4.1" });
+const server = new McpServer({ name: "electron-logs", version: "0.5.0" });
 const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
 });
@@ -86,6 +94,7 @@ server.registerTool(
 registerIpcTools(server);
 registerPerformanceTools(server, logs);
 registerNetworkTools(server);
+if (process.env.HEAP_DIAGNOSTICS === "1") registerHeapTools(server, heapTarget);
 process.stdin.on("end", () => process.exit(0));
 await server.connect(new StdioServerTransport());
 void watch();

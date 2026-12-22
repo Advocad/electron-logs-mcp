@@ -114,13 +114,53 @@ const cases = [
     { level: "warning", category: "csp" },
   ],
 ];
+const heap = process.env.HEAP_DIAGNOSTICS === "1";
+if (heap)
+  cases.push(
+    [
+      "List the top 3 detached DOM trees on page/call.",
+      "get_detached_dom_nodes",
+      { target: "page/call", limit: 3 },
+    ],
+    [
+      "Group the event listeners in the document on page/call by registration site.",
+      "get_event_listeners",
+      { target: "page/call" },
+    ],
+    [
+      "Rank potential leaks growing by at least 4096 bytes between snapshots 0fcb9a3e-4128-4ceb-b32d-b023dd17310c and 94115a7d-eb13-4975-a7ea-3188b28eae6a.",
+      "get_memory_leak_suspects",
+      {
+        before: "0fcb9a3e-4128-4ceb-b32d-b023dd17310c",
+        after: "94115a7d-eb13-4975-a7ea-3188b28eae6a",
+        minBytes: 4096,
+      },
+    ],
+    [
+      "Capture a V8 heap snapshot of page/call now.",
+      "take_heap_snapshot",
+      { target: "page/call" },
+    ],
+    [
+      "Compare heap snapshot 0fcb9a3e-4128-4ceb-b32d-b023dd17310c with the later snapshot 94115a7d-eb13-4975-a7ea-3188b28eae6a.",
+      "compare_heap_snapshots",
+      {
+        before: "0fcb9a3e-4128-4ceb-b32d-b023dd17310c",
+        after: "94115a7d-eb13-4975-a7ea-3188b28eae6a",
+      },
+    ],
+  );
 const client = new Client({ name: "routing", version: "1" });
 try {
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [process.env.SERVER_ENTRY || "server.ts"],
-      env: { MAIN_PORT: "0", RENDERER_PORT: "0" },
+      env: {
+        MAIN_PORT: "0",
+        RENDERER_PORT: "0",
+        HEAP_DIAGNOSTICS: heap ? "1" : "0",
+      },
     }),
   );
   const { tools } = await client.listTools();
@@ -178,7 +218,21 @@ try {
         Object.hasOwn(schema.properties, k),
       );
       const response = await client.callTool({ name, arguments: args });
-      if (!response.isError && validKeys) accepted++;
+      // With discovery disabled, a valid heap call reaches the handler but has no live target or saved snapshots.
+      const expectedError = [
+        "take_heap_snapshot",
+        "get_detached_dom_nodes",
+        "get_event_listeners",
+      ].includes(name)
+        ? "target_unavailable"
+        : ["compare_heap_snapshots", "get_memory_leak_suspects"].includes(name)
+          ? "snapshot_not_found"
+          : undefined;
+      const reachedHandler = expectedError
+        ? response.isError &&
+          response.content[0].text === JSON.stringify({ error: expectedError })
+        : !response.isError;
+      if (reachedHandler && validKeys) accepted++;
       if (name === expected) names++;
       if (name === expected && equal(args, params)) exact++;
       else console.error({ prompt, name, args, expected, params });
